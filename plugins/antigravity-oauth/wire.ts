@@ -370,6 +370,16 @@ export function rewriteBodyForAntigravity(options: BodyRewriteOptions): Record<s
     role: "user",
     parts: [{ text: args.systemInstruction.parts.map((part: Record<string, any>) => part.text).join("\n") }],
   };
+  if (systemInstruction && mode === "agent" && model.apiProvider === GEMINI) {
+    systemInstruction.parts[0]!.text = systemInstruction.parts[0]!.text.replace(
+      /^You are an AI agent running in OpenCode, a coding agent harness\. Help the user accomplish their goals using the tools you have available\./,
+      `<identity>
+You are Antigravity, a powerful agentic AI assistant designed by the Google Deepmind team.
+You are working with a USER to solve their task.
+The USER will send you requests, which you must always prioritize addressing. User requests are enclosed within <USER_REQUEST> tags.
+</identity>`,
+    );
+  }
 
   if (mode === "passthrough") {
     return {
