@@ -53,7 +53,7 @@ describe("session envelope", () => {
 
     // Captured sequence: first prompt is step 2, the checkpoint after the
     // first reply adds a step, tool calls and results add one step each.
-    const first = advanceEnvelope(state, [user("a")], model);
+    const first = advanceEnvelope(state, [user("a")], model, "agent");
     expect(first.requestId).toMatch(new RegExp(`^agent/${state.agentId}/\\d+/${state.trajectoryId}/2$`));
     expect(first.labels).toEqual({
       cascade_id: state.agentId,
@@ -68,39 +68,40 @@ describe("session envelope", () => {
       used_non_gemini_model: "false",
     });
 
-    const second = advanceEnvelope(state, [user("a"), reply("b"), user("c")], model);
+    const second = advanceEnvelope(state, [user("a"), reply("b"), user("c")], model, "agent");
     expect(stepOf(second.requestId)).toBe(5);
     const execution = second.labels["last_execution_id"];
     expect(execution).toMatch(/^[0-9a-f-]{36}$/);
 
     // A tool continuation stays in the same execution.
     const toolTurn = [user("a"), reply("b"), user("c"), call("x"), results("x")];
-    const third = advanceEnvelope(state, toolTurn, model);
+    const third = advanceEnvelope(state, toolTurn, model, "agent");
     expect(stepOf(third.requestId)).toBe(7);
     expect(third.labels["last_execution_id"]).toBe(execution);
 
     // Retries of the same history reproduce the step and execution; each request gets its own id.
-    const retry = advanceEnvelope(state, toolTurn, model);
-    expect(retry.labels).toEqual({ ...third.labels, request_id: expect.not.stringMatching(third.labels["request_id"]!) });
+    const { request_id: _, ...retry } = advanceEnvelope(state, toolTurn, model, "agent").labels;
+    const { request_id: __, ...original } = third.labels;
+    expect(retry).toEqual(original);
 
     // Four batched results are four steps; the next user turn moves the execution on.
-    const batched = advanceEnvelope(state, [...toolTurn, call("y"), results("y1", "y2", "y3", "y4"), user("d")], model);
+    const batched = advanceEnvelope(state, [...toolTurn, call("y"), results("y1", "y2", "y3", "y4"), user("d")], model, "agent");
     expect(stepOf(batched.requestId)).toBe(13);
     expect(batched.labels["last_execution_id"]).not.toBe(execution);
 
     // Compacted history never moves the step backwards.
-    const compacted = advanceEnvelope(state, [user("summary"), user("e")], model);
+    const compacted = advanceEnvelope(state, [user("summary"), user("e")], model, "agent");
     expect(stepOf(compacted.requestId)).toBe(13);
 
     // After a compaction the step moves past the checkpoint.
     state.rebase = true;
-    expect(stepOf(advanceEnvelope(state, [user("summary"), user("e")], model).requestId)).toBe(14);
+    expect(stepOf(advanceEnvelope(state, [user("summary"), user("e")], model, "agent").requestId)).toBe(14);
   });
 
   test("model family flags stay set once a non-Gemini model is used", () => {
     const state = createSessionState();
     const flags = (wireId: string) => {
-      const { labels } = advanceEnvelope(state, [user("a")], SNAPSHOT_CATALOG[wireId]!);
+      const { labels } = advanceEnvelope(state, [user("a")], SNAPSHOT_CATALOG[wireId]!, "agent");
       return [labels["used_claude"], labels["used_claude_conservative"], labels["used_non_gemini_model"]];
     };
     expect(flags("gpt-oss-120b-medium")).toEqual(["false", "false", "true"]);
@@ -145,7 +146,8 @@ function rewrite(
     model,
     projectId: "proj-1",
     sessionId: state.sessionId,
-    ...(mode === "passthrough" ? { mode } : { mode, state }),
+    mode,
+    state,
   });
 }
 

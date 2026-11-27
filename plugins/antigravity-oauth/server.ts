@@ -6,7 +6,6 @@ import {
   ANTIGRAVITY_DAILY_ENDPOINT,
   COMPACTION_ON_DEMAND,
   COMPACTION_PROMPT,
-  COMPACTION_RESUME_HEADER,
   PROVIDER_ID,
   SNAPSHOT_CATALOG,
   WIRE_MODEL_HEADER,
@@ -401,17 +400,12 @@ export default Plugin.define({
         const mode = evt.kind === "compaction" && nativeCompactions.has(evt.sessionID)
           ? "native-compaction"
           : evt.kind === "title" || evt.kind === "compaction" ? "passthrough" : "agent";
-        let execution: { mode: "passthrough" } | { mode: "agent" | "native-compaction"; state: AntigravitySessionState } = { mode: "passthrough" };
-        if (mode !== "passthrough") {
-          const key = mode === "native-compaction" ? "primary" : evt.kind;
-          let state = session.trajectories.get(key);
-          if (!state) {
-            state = createSessionState(key === "primary" ? session.sessionId : undefined);
-            session.trajectories.set(key, state);
-          }
-          execution = { mode, state };
-        }
-        const state = execution.mode === "passthrough" ? undefined : execution.state;
+        // Agent and native compaction requests share their trajectory's state.
+        const key = mode === "native-compaction" ? "primary" : evt.kind;
+        const state = mode === "passthrough"
+          ? undefined
+          : session.trajectories.get(key) ?? createSessionState(key === "primary" ? session.sessionId : undefined);
+        if (state) session.trajectories.set(key, state);
         const wireModelId = request.headers.get(WIRE_MODEL_HEADER)!;
         const model = account.catalog[wireModelId];
         if (!model) throw new Error(`Antigravity model "${wireModelId}" is not in the current model catalog`);
@@ -428,7 +422,8 @@ export default Plugin.define({
           model,
           projectId: account.projectId,
           sessionId: state?.sessionId ?? session.sessionId,
-          ...execution,
+          mode,
+          state,
           failedToolCalls: failedToolCalls.get(evt.sessionID),
         });
         const agent = envelope.requestType === "agent";
@@ -538,29 +533,28 @@ export default Plugin.define({
           ...(event.messages[previous]?.content[0]!.metadata!.requests ?? []),
           ...event.retained.flatMap(({ content: [part] }) => (part?.type === "text" && part.text!.trim() ? [part.text!] : [])),
         ].slice(-10);
-        const resume = [
-          COMPACTION_RESUME_HEADER,
-          "The following is a summary of the conversation history that has been truncated to fit within the context window:",
-          "",
-          `This summary was generated at ${localTimestamp(generatedAt)}.`,
-          "",
-          "# User Requests",
-          "The following were the most recent user requests in chronological order:",
-          ...requests.map((text, index) => `${index + 1}. ${text}`),
-          "",
-          "# Previous Session Summary:",
-          summary,
-          "</CONTEXT_SUMMARY>",
-        ].join("\n");
+        const resume = `<CONTEXT_SUMMARY>
+The following is a summary of the conversation history that has been truncated to fit within the context window:
+
+This summary was generated at ${localTimestamp(generatedAt)}.
+
+# User Requests
+The following were the most recent user requests in chronological order:
+${requests.map((text, index) => `${index + 1}. ${text}`).join("\n")}
+
+# Previous Session Summary:
+${summary}
+</CONTEXT_SUMMARY>`;
         // A user-triggered window is the summary alone, and the user's next
         // request follows it. An automatic one keeps the request in progress.
-        const latest = manualCompactions.has(event.sessionID)
-          ? []
-          : event.retained.length
-            ? event.retained.slice(-1)
-            : previous >= 0 ? event.messages.slice(previous + 1, previous + 2) : [];
+        const inProgress = event.retained.length
+          ? event.retained.slice(-1)
+          : previous >= 0 ? event.messages.slice(previous + 1, previous + 2) : [];
         event.result = {
-          replacement: [{ role: "user", content: [{ type: "text", text: resume, metadata: { requests } }] }, ...latest],
+          replacement: [
+            { role: "user", content: [{ type: "text", text: resume, metadata: { requests } }] },
+            ...(manualCompactions.has(event.sessionID) ? [] : inProgress),
+          ],
         };
       },
       { providerID: PROVIDER_ID },

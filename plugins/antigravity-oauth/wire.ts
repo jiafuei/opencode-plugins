@@ -131,9 +131,6 @@ Wrap your response in <summary></summary> tags.
 /** Appended to the compaction prompt when the user triggered the compaction. */
 export const COMPACTION_ON_DEMAND = "\n\nON-DEMAND COMPACTION:\nThe user triggered this compaction. Follow any instructions in their latest message, if present.";
 
-/** Opens the native post-compaction message, which (like the summary prompt) is sent as plain user text. */
-export const COMPACTION_RESUME_HEADER = "<CONTEXT_SUMMARY>";
-
 // ---------------------------------------------------------------------------
 // Agent model catalog
 // ---------------------------------------------------------------------------
@@ -317,7 +314,7 @@ export function advanceEnvelope(
   state: AntigravitySessionState,
   contents: Array<Record<string, any>>,
   model: WireModel,
-  requestType: "agent" | "checkpoint" = "agent",
+  requestType: "agent" | "checkpoint",
 ): { requestId: string; labels: Record<string, string> } {
   let steps = 1;
   let userTurns = 0;
@@ -346,18 +343,22 @@ export function advanceEnvelope(
   state.usedClaude ||= model.apiProvider === ANTHROPIC;
   state.usedNonGemini ||= model.apiProvider !== GEMINI;
 
-  const labels: Record<string, string> = { cascade_id: state.agentId };
-  if (state.lastExecutionId) labels["last_execution_id"] = state.lastExecutionId;
-  labels["last_step_index"] = String(step - 1);
-  if (model.model) labels["model_enum"] = model.model;
-  labels["request_id"] = crypto.randomUUID();
-  labels["root_cascade_id"] = state.agentId;
-  labels["trajectory_id"] = state.trajectoryId;
-  labels["trajectory_source"] = "CORTEX_TRAJECTORY_SOURCE_CLI";
-  labels["used_claude"] = String(state.usedClaude);
-  labels["used_claude_conservative"] = String(state.usedClaude);
-  labels["used_non_gemini_model"] = String(state.usedNonGemini);
-  return { requestId: `${requestType}/${state.agentId}/${Date.now()}/${state.trajectoryId}/${step}`, labels };
+  return {
+    requestId: `${requestType}/${state.agentId}/${Date.now()}/${state.trajectoryId}/${step}`,
+    labels: {
+      cascade_id: state.agentId,
+      ...(state.lastExecutionId ? { last_execution_id: state.lastExecutionId } : {}),
+      last_step_index: String(step - 1),
+      ...(model.model ? { model_enum: model.model } : {}),
+      request_id: crypto.randomUUID(),
+      root_cascade_id: state.agentId,
+      trajectory_id: state.trajectoryId,
+      trajectory_source: "CORTEX_TRAJECTORY_SOURCE_CLI",
+      used_claude: String(state.usedClaude),
+      used_claude_conservative: String(state.usedClaude),
+      used_non_gemini_model: String(state.usedNonGemini),
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -374,10 +375,10 @@ export type BodyRewriteOptions = {
   projectId: string;
   sessionId: string;
   failedToolCalls?: ReadonlySet<string>;
-} & (
-  | { mode: "passthrough" }
-  | { mode: "agent" | "native-compaction"; state: AntigravitySessionState }
-);
+  mode: "passthrough" | "agent" | "native-compaction";
+  /** The trajectory's state; every mode but passthrough has one. */
+  state?: AntigravitySessionState;
+};
 
 /**
  * Wrap a standard Gemini generateContent payload in the Antigravity Cloud
@@ -415,7 +416,7 @@ The USER will send you requests, which you must always prioritize addressing. Us
       requestId: `checkpoint/${crypto.randomUUID()}`,
       request: {
         ...args,
-        contents: normalizeContentsForAntigravity(args.contents, logicalModelId, model.apiProvider === ANTHROPIC, undefined, options.failedToolCalls),
+        contents: normalizeContentsForAntigravity(args.contents, logicalModelId, model.apiProvider === ANTHROPIC, options.failedToolCalls),
         ...(args.tools ? { tools: normalizeTools(args.tools, numericTypes) } : {}),
         sessionId,
       },
@@ -426,26 +427,21 @@ The USER will send you requests, which you must always prioritize addressing. Us
   }
 
   const claude = model.apiProvider === ANTHROPIC;
-  const { state } = options;
+  const compaction = mode === "native-compaction";
+  const state = options.state!;
   // A compaction request ends with its summary prompt, which stays plain user text.
-  const end =
-    mode === "native-compaction"
-      ? args.contents.findLastIndex(
-          (content: Record<string, any>) =>
-            content.role === "model" || content.parts.some((part: Record<string, any>) => part.functionResponse),
-        ) + 1
-      : args.contents.length;
-  const contents = normalizeContentsForAntigravity(args.contents, logicalModelId, claude, {
+  const end = compaction
+    ? args.contents.findLastIndex(
+        (content: Record<string, any>) =>
+          content.role === "model" || content.parts.some((part: Record<string, any>) => part.functionResponse),
+      ) + 1
+    : args.contents.length;
+  const contents = normalizeContentsForAntigravity(args.contents, logicalModelId, claude, options.failedToolCalls, {
     state,
     wireModelId,
     modelName: model.displayName ?? wireModelId,
     end,
-  }, options.failedToolCalls);
-  const request: Record<string, any> = {
-    contents,
-    ...(systemInstruction ? { systemInstruction } : {}),
-    ...(args.tools ? { tools: normalizeTools(args.tools, numericTypes) } : {}),
-  };
+  });
   // Only the catalog's thinking config; OpenCode's sampling settings are not
   // part of the native request.
   const thinkingConfig = model.thinkingLevel !== undefined
@@ -453,41 +449,32 @@ The USER will send you requests, which you must always prioritize addressing. Us
     : model.thinkingBudget !== undefined
       ? { includeThoughts: true, thinkingBudget: model.thinkingBudget }
       : undefined;
+  // Native compaction sends NONE to non-Gemini models. November's Gemini and
+  // Claude agents omit toolConfig, except Claude's explicit step-limit NONE;
+  // GPT-OSS keeps its previously verified VALIDATED.
+  let toolMode: string | undefined;
+  if (compaction) toolMode = model.apiProvider === GEMINI ? undefined : "NONE";
+  else if (claude) toolMode = args.toolConfig?.functionCallingConfig?.mode === "NONE" ? "NONE" : undefined;
+  else if (model.apiProvider !== GEMINI) toolMode = "VALIDATED";
+  const maxOutputTokens = compaction ? (model.apiProvider === GEMINI ? 32768 : 16384) : model.maxOutputTokens;
 
-  if (mode === "native-compaction") {
-    if (model.apiProvider !== GEMINI) request["toolConfig"] = { functionCallingConfig: { mode: "NONE" } };
-    const envelope = advanceEnvelope(state, contents, model, "checkpoint");
-    request["labels"] = envelope.labels;
-    request["generationConfig"] = { maxOutputTokens: model.apiProvider === GEMINI ? 32768 : 16384, ...(thinkingConfig ? { thinkingConfig } : {}) };
-    request["sessionId"] = sessionId;
-    return {
-      project: projectId,
-      requestId: envelope.requestId,
-      request,
-      model: wireModelId,
-      userAgent: "antigravity",
-      requestType: "checkpoint",
-    };
-  }
-
-  // November's Gemini and Claude clients omit toolConfig. Keep Claude's
-  // explicit step-limit NONE, and GPT-OSS's previously verified VALIDATED.
-  const none = claude && args.toolConfig?.functionCallingConfig?.mode === "NONE";
-  if (none) request["toolConfig"] = { functionCallingConfig: { mode: "NONE" } };
-  else if (model.apiProvider !== GEMINI && !claude) request["toolConfig"] = { functionCallingConfig: { mode: "VALIDATED" } };
-
-  const envelope = advanceEnvelope(state, contents, model);
-  request["labels"] = envelope.labels;
-  request["generationConfig"] = { maxOutputTokens: model.maxOutputTokens, ...(thinkingConfig ? { thinkingConfig } : {}) };
-  request["sessionId"] = sessionId;
-
+  const requestType = compaction ? "checkpoint" : "agent";
+  const envelope = advanceEnvelope(state, contents, model, requestType);
   return {
     project: projectId,
     requestId: envelope.requestId,
-    request,
+    request: {
+      contents,
+      ...(systemInstruction ? { systemInstruction } : {}),
+      ...(args.tools ? { tools: normalizeTools(args.tools, numericTypes) } : {}),
+      ...(toolMode ? { toolConfig: { functionCallingConfig: { mode: toolMode } } } : {}),
+      labels: envelope.labels,
+      generationConfig: { maxOutputTokens, ...(thinkingConfig ? { thinkingConfig } : {}) },
+      sessionId,
+    },
     model: wireModelId,
     userAgent: "antigravity",
-    requestType: "agent",
+    requestType,
   };
 }
 
@@ -505,8 +492,8 @@ function normalizeContentsForAntigravity(
   contents: Record<string, any>[],
   logicalModelId: string,
   claude: boolean,
+  failedToolCalls: ReadonlySet<string> | undefined,
   agent?: { state: AntigravitySessionState; wireModelId: string; modelName: string; end: number },
-  failedToolCalls?: ReadonlySet<string>,
 ): Record<string, any>[] {
   const needsCallSignature = logicalModelId.startsWith("gemini-3") || logicalModelId.startsWith("gemini-4-argon");
   const now = Date.now();
@@ -541,12 +528,12 @@ function normalizeContentsForAntigravity(
     }
     if (content.role !== "model") {
       const texts = content.parts.filter((part: Record<string, any>) => part.text !== undefined);
-      // Post-compaction summaries are plain user text, like the native resume message.
+      // Post-compaction summaries are plain user text, like the native `<CONTEXT_SUMMARY>` message.
       if (
         !agent ||
         content.role !== "user" ||
         texts.length === 0 ||
-        texts[0].text.startsWith(COMPACTION_RESUME_HEADER) ||
+        texts[0].text.startsWith("<CONTEXT_SUMMARY>") ||
         texts[0].text.startsWith("<conversation-checkpoint>")
       ) {
         return [content];
