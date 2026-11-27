@@ -64,7 +64,14 @@ the configured `baseURL`.
 
 Bodies use the native key order.
 
-- The system prompt is a single `role: "user"` text part.
+- The system prompt is a single `role: "user"` text part, in every request mode.
+- Native Antigravity sends one XML-sectioned prompt to every model, Claude included. OpenCode's default base prompt
+  (recognized by its opening sentence) is replaced for every model and mode with a trimmed native-style prompt: the
+  native `<identity>`, `<guidelines>`, and `<work_efficiently>` sections, then OpenCode's communication, codebase,
+  and `<system-update>`/`<background-result>` rules, and OpenCode's tool guidance for the declared `shell`, `write`,
+  and `edit` tools. OpenCode's instructions part (Code Mode catalog, MCP, skills, instruction files, date,
+  environment) follows unchanged, so Code Mode guidance stays top-level. OpenCode's model-specific additions (such as the Claude code-comment note) are dropped.
+  Custom agent prompts are sent unchanged.
 - `generationConfig` holds only the catalog's `maxOutputTokens` and thinking config. Catalog `thinkingLevel`
   (`LOW`/`MEDIUM`/`HIGH`, or an unknown numeric enum such as Hydrogen XHigh's `100`) takes precedence over `thinkingBudget`.
   OpenCode's sampling settings (temperature, topP, topK, stop sequences, seed) are not sent.
@@ -81,6 +88,13 @@ Bodies use the native key order.
 - User turns are wrapped as `<USER_REQUEST>…</USER_REQUEST>` followed by `<ADDITIONAL_METADATA>` with the local time
   the turn was first sent; the first turn and every model change also get the native `<USER_SETTINGS_CHANGE>` note.
   The metadata is cached per turn so replays stay byte-identical.
+- OpenCode's `<system-update>` parts (which its Gemini client appends to the preceding user turn) and
+  `<background-result>` messages are sent the way the native client sends agent and background-task messages: each is
+  its own user turn, never inside `<USER_REQUEST>`, with the native preamble and
+  `<SYSTEM_MESSAGE>\n[Message] timestamp=<UTC> sender=<id> priority=MESSAGE_PRIORITY_HIGH content=<OpenCode XML>`.
+  The sender is the background result's `sessionID` or `id`, otherwise `system`. The timestamp is cached per turn
+  like the metadata. These turns start a new execution, as most native ones do, but compaction rebasing still keys
+  on the latest `<USER_REQUEST>`. The Gemini 3 and Argon signature bypass still treats them as user turns, as before.
 - Assistant turns are replayed the native way: one joined thought part, one joined text part (dropped when
   whitespace-only), then function calls, with the message signature on the first non-thought part. Empty or trailing
   `<tool_code>` wrappers are removed from the text. Thinking is kept only when the message carries a signature
@@ -99,7 +113,8 @@ Bodies use the native key order.
 
 Titles and ordinary compaction use the `checkpoint` envelope (`requestId = checkpoint/<uuid>`, no labels)
 with the conversation's session id. Titles preserve OpenCode's selected model, prompt, and generation settings.
-Ordinary compaction preserves OpenCode's selected model, prompt, and generation settings. Its history and tool schemas
+Ordinary compaction preserves OpenCode's selected model, prompt, and generation settings; only its system prompt is
+rewritten as described above. Its history and tool schemas
 receive only the CCA compatibility conversion. The settings below apply only to opt-in native compaction.
 Native compaction is a step of the primary trajectory: `requestId = checkpoint/<agentId>/<timestamp>/<trajectoryId>/<step>`
 with the agent labels. It goes to the current model with its thinking config and the conversation's tools.

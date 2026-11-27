@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import {
   SNAPSHOT_CATALOG,
   WIRE_MODEL_HEADER,
@@ -172,6 +172,26 @@ describe("body rewrite", () => {
     }
   });
 
+  test("replaces OpenCode's default base prompt for every model and mode, keeping custom prompts", () => {
+    const args = baseArgs();
+    args.systemInstruction = {
+      parts: [
+        { text: "You are an AI agent running in OpenCode, a coding agent harness. Help the user.\n\n# Code comments\nSparingly." },
+        { text: "# Code Mode\n\nUse `execute`.\n\nToday's date: Sat Nov 28 2026" },
+      ],
+    };
+    args.tools = [{ functionDeclarations: [{ name: "shell", parameters: { type: "object", properties: {} } }] }];
+    for (const [model, mode] of [["claude-opus-5-5-high", "agent"], ["gemini-4-neon-high", "passthrough"]] as const) {
+      const text: string = rewrite(structuredClone(args), model, createSessionState(), mode).request.systemInstruction.parts[0].text;
+      expect(text).toStartWith("<identity>\nYou are Antigravity");
+      expect(text).not.toContain("OpenCode");
+      expect(text).not.toContain("# Code comments");
+      expect(text).toContain("<tool_calling>\n- Prefer dedicated tools over shell commands");
+      expect(text).not.toContain("edit tool");
+      expect(text).toEndWith("</tool_calling>\n# Code Mode\n\nUse `execute`.\n\nToday's date: Sat Nov 28 2026");
+    }
+  });
+
   test("produces the Cloud Code Assist envelope", () => {
     const args = baseArgs();
     args.systemInstruction = { parts: [{ text: "system" }, { text: "prompt" }] };
@@ -211,7 +231,7 @@ describe("body rewrite", () => {
     expect(body).toEqual({
       project: "proj-1",
       requestId: expect.stringMatching(/^checkpoint\/[0-9a-f-]{36}$/),
-      request: { ...args, sessionId: state.sessionId },
+      request: { ...args, systemInstruction: { role: "user", parts: [{ text: "system prompt" }] }, sessionId: state.sessionId },
       model: "claude-opus-5-5-high",
       userAgent: "antigravity",
       requestType: "checkpoint",
@@ -285,6 +305,33 @@ describe("body rewrite", () => {
     expect(second[0]).toEqual(first[0]);
     expect(second[3].parts[0].text).toContain("from Claude Opus 5.5 (Low) to Claude Opus 5.5 (High).");
     expect(rewrite(history, "claude-opus-5-5-high", state).request.contents).toEqual(second);
+  });
+
+  test("sends system updates and background results as separate, stable system message turns", () => {
+    const state = createSessionState();
+    const update = "<system-update>\nToday's date is now: Sun Nov 29 2026\n</system-update>";
+    const background = '<background-result kind="subagent" sessionID="ses_1" state="idle" description="d">\ndone\n</background-result>';
+    const reply = { role: "model", parts: [{ text: "ok" }] };
+    setSystemTime(new Date("2026-11-29T01:02:03Z"));
+    const first = rewrite({ contents: [{ role: "user", parts: [{ text: "a" }, { text: update }] }] }, "gemini-4-neon-high", state)
+      .request.contents;
+    expect(first).toHaveLength(2);
+    expect(first[0].parts[0].text).toStartWith("<USER_REQUEST>\na\n</USER_REQUEST>\n<ADDITIONAL_METADATA>");
+    expect(first[1]).toEqual({
+      role: "user",
+      parts: [{ text: expect.stringMatching(
+        /^The following is a <SYSTEM_MESSAGE> not actually sent by the user\. It is provided by the system as important information to pay attention to\.\n\n<SYSTEM_MESSAGE>\n\[Message\] timestamp=2026-11-29T01:02:03Z sender=system priority=MESSAGE_PRIORITY_HIGH content=<system-update>\n[^]*\n<\/system-update>\n<\/SYSTEM_MESSAGE>$/,
+      ) }],
+    });
+
+    // Earlier turns replay byte-identically as the history grows.
+    setSystemTime(new Date("2026-11-29T05:00:00Z"));
+    const history = [{ role: "user", parts: [{ text: "a" }, { text: update }] }, reply, user(background)];
+    const second = rewrite({ contents: history }, "gemini-4-neon-high", state).request.contents;
+    expect(second.slice(0, 2)).toEqual(first);
+    expect(second[3].parts[0].text).toContain(`sender=ses_1 priority=MESSAGE_PRIORITY_HIGH content=${background}\n</SYSTEM_MESSAGE>`);
+    expect(rewrite({ contents: [...history, reply] }, "gemini-4-neon-high", state).request.contents.slice(0, 4)).toEqual(second);
+    setSystemTime();
   });
 
   test("drops thinking signed by another Claude tier", () => {

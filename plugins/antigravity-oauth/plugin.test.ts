@@ -652,7 +652,7 @@ describe("session HTTP hooks", () => {
       const body = JSON.parse(String(mock.calls.at(-1)!.init.body));
       expect(body.model).toBe("gemini-4-hydrogen-high");
       expect(body.request.generationConfig).toEqual(args.generationConfig);
-      expect(body.request.systemInstruction).toEqual(args.systemInstruction);
+      expect(body.request.systemInstruction).toEqual({ role: "user", parts: [{ text: "OpenCode instructions" }] });
       expect(body.request.toolConfig).toEqual(args.toolConfig);
       expect(body.request.contents[0]).toEqual(args.contents[0]);
       expect(body.request.contents.at(-1)).toEqual(args.contents.at(-1));

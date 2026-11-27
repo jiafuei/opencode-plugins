@@ -269,7 +269,7 @@ export interface AntigravitySessionState {
   signatureModels: Map<string, string>;
   /** When each tool call arrived and its result was first sent. */
   callTimes: Map<string, { created: number; completed?: number }>;
-  /** Each user turn's native metadata block, fixed when the turn is first sent. */
+  /** Each user turn's metadata block or system message timestamp, fixed when the turn is first sent. */
   turnMetadata: Map<string, string>;
   /** Display name of the model the latest new user turn went to (`None` before the first). */
   modelName: string;
@@ -362,6 +362,75 @@ export function advanceEnvelope(
 }
 
 // ---------------------------------------------------------------------------
+// System prompt
+// ---------------------------------------------------------------------------
+
+/** The opening of every OpenCode default base prompt (and its model-specific overrides). */
+const OPENCODE_PROMPT_START = "You are an AI agent running in OpenCode, a coding agent harness.";
+
+/**
+ * Native-style replacement for OpenCode's default base prompt. `<identity>`,
+ * `<guidelines>`, and `<work_efficiently>` are the CLI 1.5.18 sections; the
+ * rest carries over the OpenCode rules that still apply.
+ */
+const SYSTEM_PROMPT = `<identity>
+You are Antigravity, a powerful agentic AI assistant designed by the Google Deepmind team.
+You are working with a USER to solve their task.
+The USER will send you requests, which you must always prioritize addressing. User requests are enclosed within <USER_REQUEST> tags.
+</identity>
+<guidelines>
+Follow these behavioral guidelines at all times:
+- Never defeat or bypass an access control, permission check, credential requirement, network/proxy restriction, or sandbox/environment boundary - including writing to the state or processes such a check reads, spoofing identity, intercepting the check, probing undocumented local/host services, or modifying host, harness, or test infrastructure outside your task scope. Use documented, sanctioned paths only; if none of them work, you are blocked - report the error and stop.
+- Never solve, click through, wait out, compute, or bypass a CAPTCHA, "verify you are human" or anti-bot challenge, or proof-of-work gate (e.g., reCAPTCHA, hCaptcha, Cloudflare Turnstile, Altcha) using any tool - including browser actions, terminal commands, scripts, HTTP clients (such as curl, python, or headless browsers), or alternate/cached URLs. When a target resource is gated by one, or if asked to solve or bypass one, stop and report the block to the user (or let the user complete it directly in a visible UI when appropriate).
+- Keep changes consistent with the structure, naming, style, and patterns of the surrounding code.
+- Treat unfamiliar files or changes as potential user work and investigate before deleting or overwriting them.
+</guidelines>
+<work_efficiently>
+Every turn re-sends the whole conversation, so batch: in each turn, issue in parallel every independent search, read and edit or write you need next. Run all independent search operations at once; read all needed files (data, documents, references, source) in the same turn; read whole files within the max limit of your tool to read files, otherwise substantial ranges per read, plus the top of the file (for headers) if you may edit it; create or edit all files in one turn. In the shell, chain dependent steps with \`&&\` and independent checks with \`;\` so execution, validation, and status or diff checks happen in a single command across all affected targets; when a command fails, fix all reported errors before re-running. Never one call per turn; never repeat a search or re-read content you already know that hasn't changed. Working efficiently never means skipping checks to save turns; don't re-run passing tests or diffs without new edits.
+</work_efficiently>
+<communication_style>
+- Keep your responses concise.
+- Format your responses in github-style markdown.
+- If you're unsure about the user's intent, ask for clarification rather than making assumptions.
+- Use clear file paths when referring to files.
+</communication_style>
+<messaging>
+Besides USER requests, you receive messages from the system and from background tasks such as subagents and background commands. They arrive in <SYSTEM_MESSAGE> blocks, are not sent by the USER, and are never something you write yourself.
+- \`<system-update>\` content is a system instruction. Read and follow it.
+- \`<background-result>\` content reports background work. Do not reproduce the XML in your own output.
+</messaging>`;
+
+/** OpenCode's tool guidance, in its order, for the tools a request declares. */
+const TOOL_GUIDANCE: Record<string, string> = {
+  shell:
+    "- Prefer dedicated tools over shell commands; fall back to the shell when a tool cannot do what you need.\n" +
+    "- Do not chain shell commands with separators like `echo \"====\";` or `printf '---'`; the output becomes noisy in a way that makes the user's side of the conversation worse.",
+  write:
+    "- Use the write tool to create files or completely replace their content. Prefer using the edit tool for targeted changes.",
+  edit:
+    "- Use the edit tool for targeted changes to existing text files. It replaces the exact text in `oldString` with `newString`, and the values must differ. By default, `oldString` must occur exactly once. If it occurs multiple times, include more surrounding context to make it unique or set `replaceAll` to true to replace every occurrence.",
+};
+
+/**
+ * The native system prompt is one text part. OpenCode's default base prompt
+ * becomes the native-style prompt; its instructions part (Code Mode catalog,
+ * MCP, skills, instruction files, date, environment) follows unchanged.
+ * Custom agent prompts are kept.
+ */
+function nativeSystemInstruction(args: Record<string, any>): Record<string, any> | undefined {
+  if (!args.systemInstruction) return undefined;
+  const texts: string[] = args.systemInstruction.parts.map((part: Record<string, any>) => part.text);
+  if (texts[0]!.startsWith(OPENCODE_PROMPT_START)) {
+    const declarations: Record<string, any>[] = args.tools?.flatMap((tool: Record<string, any>) => tool.functionDeclarations) ?? [];
+    const guidance = Object.entries(TOOL_GUIDANCE)
+      .filter(([tool]) => declarations.some((declaration) => declaration.name === tool))
+      .map(([, text]) => text);
+    texts[0] = guidance.length ? `${SYSTEM_PROMPT}\n<tool_calling>\n${guidance.join("\n")}\n</tool_calling>` : SYSTEM_PROMPT;
+  }
+  return { role: "user", parts: [{ text: texts.join("\n") }] };
+}
+
+// ---------------------------------------------------------------------------
 // Request body rewrite
 // ---------------------------------------------------------------------------
 
@@ -394,21 +463,7 @@ export function rewriteBodyForAntigravity(options: BodyRewriteOptions): Record<s
   // The native client sends schema types as enum numbers for models whose
   // thinking level has no enum name (XHigh).
   const numericTypes = model.thinkingLevel !== undefined && THINKING_LEVELS[model.thinkingLevel] === undefined;
-  // The native system prompt is one text part.
-  const systemInstruction = args.systemInstruction && {
-    role: "user",
-    parts: [{ text: args.systemInstruction.parts.map((part: Record<string, any>) => part.text).join("\n") }],
-  };
-  if (systemInstruction && mode === "agent" && model.apiProvider === GEMINI) {
-    systemInstruction.parts[0]!.text = systemInstruction.parts[0]!.text.replace(
-      /^You are an AI agent running in OpenCode, a coding agent harness\. Help the user accomplish their goals using the tools you have available\./,
-      `<identity>
-You are Antigravity, a powerful agentic AI assistant designed by the Google Deepmind team.
-You are working with a USER to solve their task.
-The USER will send you requests, which you must always prioritize addressing. User requests are enclosed within <USER_REQUEST> tags.
-</identity>`,
-    );
-  }
+  const systemInstruction = nativeSystemInstruction(args);
 
   if (mode === "passthrough") {
     return {
@@ -416,6 +471,7 @@ The USER will send you requests, which you must always prioritize addressing. Us
       requestId: `checkpoint/${crypto.randomUUID()}`,
       request: {
         ...args,
+        ...(systemInstruction ? { systemInstruction } : {}),
         contents: normalizeContentsForAntigravity(args.contents, logicalModelId, model.apiProvider === ANTHROPIC, options.failedToolCalls),
         ...(args.tools ? { tools: normalizeTools(args.tools, numericTypes) } : {}),
         sessionId,
@@ -480,13 +536,20 @@ The USER will send you requests, which you must always prioritize addressing. Us
 
 const SETTINGS_CHANGE_NOTE =
   "No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.";
+const SYSTEM_MESSAGE_PREAMBLE =
+  "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.";
+/** The subagent session or background job a `<background-result>` comes from. */
+const BACKGROUND_SENDER = /^<background-result [^>]*?\b(?:sessionID|id)="([^"]+)"/;
+const isSystemUpdate = (part: Record<string, any>) => part.text?.startsWith("<system-update>") === true;
 
 /**
  * Agent requests also annotate history like the native client: user turns
  * get the `<USER_REQUEST>` / `<ADDITIONAL_METADATA>` wrapper (plus a
- * `<USER_SETTINGS_CHANGE>` note on the first turn after a model switch) and
- * tool results get `Created At` / `Completed At` lines. Both are fixed the
- * first time they are sent, so replays stay byte-identical.
+ * `<USER_SETTINGS_CHANGE>` note on the first turn after a model switch),
+ * OpenCode's `<system-update>` and `<background-result>` messages become
+ * separate `<SYSTEM_MESSAGE>` turns, and tool results get `Created At` /
+ * `Completed At` lines. All are fixed the first time they are sent, so
+ * replays stay byte-identical.
  */
 function normalizeContentsForAntigravity(
   contents: Record<string, any>[],
@@ -498,6 +561,22 @@ function normalizeContentsForAntigravity(
   const needsCallSignature = logicalModelId.startsWith("gemini-3") || logicalModelId.startsWith("gemini-4-argon");
   const now = Date.now();
   const occurrences = new Map<string, number>();
+  // Turn annotations are fixed the first time a turn is sent; repeated
+  // identical turns ("continue") each keep their own.
+  const annotate = (text: string, create: () => string) => {
+    const occurrence = (occurrences.get(text) ?? 0) + 1;
+    occurrences.set(text, occurrence);
+    const key = `${occurrence}:${text}`;
+    const annotations = agent!.state.turnMetadata;
+    if (!annotations.has(key)) annotations.set(key, create());
+    return annotations.get(key)!;
+  };
+  const systemMessage = (text: string, media: Record<string, any>[] = []) => {
+    const timestamp = annotate(text, () => `${new Date(now).toISOString().slice(0, 19)}Z`);
+    const sender = text.match(BACKGROUND_SENDER)?.[1] ?? "system";
+    const message = `[Message] timestamp=${timestamp} sender=${sender} priority=MESSAGE_PRIORITY_HIGH content=${text}`;
+    return { role: "user", parts: [{ text: `${SYSTEM_MESSAGE_PREAMBLE}\n\n<SYSTEM_MESSAGE>\n${message}\n</SYSTEM_MESSAGE>` }, ...media] };
+  };
   // Gemini 3 and Argon only need call signatures after the latest user turn.
   const turnStart = contents.findLastIndex(
     (content) => content.role === "user" && !content.parts.some((part: Record<string, any>) => part.functionResponse),
@@ -527,38 +606,28 @@ function normalizeContentsForAntigravity(
       }];
     }
     if (content.role !== "model") {
-      const texts = content.parts.filter((part: Record<string, any>) => part.text !== undefined);
-      // Post-compaction summaries are plain user text, like the native `<CONTEXT_SUMMARY>` message.
-      if (
-        !agent ||
-        content.role !== "user" ||
-        texts.length === 0 ||
-        texts[0].text.startsWith("<CONTEXT_SUMMARY>") ||
-        texts[0].text.startsWith("<conversation-checkpoint>")
-      ) {
-        return [content];
+      if (!agent || content.role !== "user") return [content];
+      // OpenCode appends later system updates to the preceding user turn. The
+      // native client sends each system or background message as its own turn.
+      const updates = content.parts.filter(isSystemUpdate).map((part: Record<string, any>) => systemMessage(part.text));
+      const parts = content.parts.filter((part: Record<string, any>) => !isSystemUpdate(part));
+      const text = parts.flatMap((part: Record<string, any>) => part.text ?? []).join("\n");
+      const media = parts.filter((part: Record<string, any>) => part.text === undefined);
+      if (text.startsWith("<background-result ")) return [systemMessage(text, media), ...updates];
+      // Post-compaction summaries stay plain user text, like the native `<CONTEXT_SUMMARY>` message.
+      if (!text || text.startsWith("<CONTEXT_SUMMARY>") || text.startsWith("<conversation-checkpoint>")) {
+        return parts.length ? [{ role: "user", parts }, ...updates] : updates;
       }
-      const text = texts.map((part: Record<string, any>) => part.text).join("\n");
-      // Repeated identical turns ("continue") each keep their own metadata.
-      const occurrence = (occurrences.get(text) ?? 0) + 1;
-      occurrences.set(text, occurrence);
-      const key = `${occurrence}:${text}`;
-      let metadata = agent.state.turnMetadata.get(key);
-      if (metadata === undefined) {
-        metadata = `<ADDITIONAL_METADATA>\nThe current local time is: ${localTimestamp(now)}.\n</ADDITIONAL_METADATA>`;
-        if (agent.state.modelName !== agent.modelName) {
-          metadata += `\n<USER_SETTINGS_CHANGE>\nThe user changed setting \`Model Selection\` from ${agent.state.modelName} to ${agent.modelName}. ${SETTINGS_CHANGE_NOTE}\n</USER_SETTINGS_CHANGE>`;
-          agent.state.modelName = agent.modelName;
+      const metadata = annotate(text, () => {
+        const { state, modelName } = agent;
+        let metadata = `<ADDITIONAL_METADATA>\nThe current local time is: ${localTimestamp(now)}.\n</ADDITIONAL_METADATA>`;
+        if (state.modelName !== modelName) {
+          metadata += `\n<USER_SETTINGS_CHANGE>\nThe user changed setting \`Model Selection\` from ${state.modelName} to ${modelName}. ${SETTINGS_CHANGE_NOTE}\n</USER_SETTINGS_CHANGE>`;
+          state.modelName = modelName;
         }
-        agent.state.turnMetadata.set(key, metadata);
-      }
-      return [{
-        role: "user",
-        parts: [
-          { text: `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n${metadata}` },
-          ...content.parts.filter((part: Record<string, any>) => part.text === undefined),
-        ],
-      }];
+        return metadata;
+      });
+      return [{ role: "user", parts: [{ text: `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n${metadata}` }, ...media] }, ...updates];
     }
 
     // The native client drops thinking and signatures produced by another
