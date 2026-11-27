@@ -28,10 +28,12 @@ OpenCode stores the credential and refreshes it before it expires. The connectio
 
 ## Supported models
 
-The model list is fetched from Google at startup and whenever the active connection changes, in the order the native model picker shows. If that fails, the plugin falls back to this snapshot:
+The model list is fetched from Google at startup and whenever the active connection changes, in the order the native model picker shows. Orchestrator entries are left out, since they depend on the native client's own planning. If discovery fails, the plugin falls back to this snapshot:
 
 | Model | Variants (wire ids) | Context | Output | Input |
 | --- | --- | --- | --- | --- |
+| `gemini-4-neon` | low / medium / high / xhigh | 1M | 262,144 | text+image |
+| `gemini-4-carbon` | low / medium / high | 1M | 262,144 | text+image |
 | `gemini-4-argon` | low / medium / high | 1M | 65,536 | text+image |
 | `gemini-4-hydrogen` | low / medium / high / xhigh | 1M | 262,144 | text+image |
 | `gemini-3.8-flash` | low / medium / high (`gemini-3.8-flash-<tier>`) | 1M | 65,536 | text+image |
@@ -39,9 +41,9 @@ The model list is fetched from Google at startup and whenever the active connect
 | `claude-sonnet-5-5` | low / medium / high (`claude-sonnet-5-5-<tier>`) | 1M | 128,000 | text+image |
 | `gpt-oss-120b` | — (`gpt-oss-120b-medium`) | 131k | 32,768 | text |
 
-Models with Low/Medium/High/XHigh tiers become one OpenCode model with a variant per available tier; the highest available tier is the default. Models marked disabled by Google cannot be used. The snapshot includes disabled Gemini 4 Carbon, which the capture describes as Ultra-only. Unknown tier names remain separate models, and unknown numeric thinking levels pass through unchanged.
+Models with Low/Medium/High/XHigh tiers become one OpenCode model with a variant per available tier; the highest available tier is the default. Models marked disabled by Google cannot be used. Unknown tier names remain separate models, and unknown numeric thinking levels pass through unchanged.
 
-Each tier's thinking level is fixed by Google's catalog, so OpenCode's reasoning controls and sampling settings (temperature, topP, and so on) have no effect on agent requests. Title requests preserve OpenCode's selected model and settings. All models report zero cost. The November 13 catalog announces GPT-OSS removal on November 18, 2026.
+Each tier's thinking level is fixed by Google's catalog, so OpenCode's reasoning controls and sampling settings (temperature, topP, and so on) have no effect on agent requests. Title requests preserve OpenCode's selected model and settings. All models report zero cost.
 
 ## Configuration
 
@@ -70,19 +72,19 @@ All Cloud Code Assist calls use `daily-cloudcode-pa.googleapis.com`. OpenCode ha
 }
 ```
 
-With this setting the plugin compacts like the native client: it summarizes with the native prompt and continues from the native resume message, which every model can read, so compaction carries over model switches. Without it, OpenCode's own summary compaction runs. Native compaction needs an OpenCode build that includes the experimental `experimental.compaction.native` hook; on other builds it fails as unsupported.
+With this setting the plugin compacts like the native client: it summarizes with the native prompt and continues from the native `<CONTEXT_SUMMARY>` message, which every model can read, so compaction carries over model switches. Without it, OpenCode's own summary compaction runs. Native compaction needs an OpenCode build that includes the experimental `experimental.compaction.native` hook; on other builds it fails as unsupported.
 
 **Environment overrides**
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `OPENCODE_ANTIGRAVITY_CLI_VERSION` | Reported CLI version | `1.5.7` |
-| `OPENCODE_ANTIGRAVITY_CLI_BUILD` | Reported CLI build | `1019769835` |
+| `OPENCODE_ANTIGRAVITY_CLI_VERSION` | Reported CLI version | `1.5.18` |
+| `OPENCODE_ANTIGRAVITY_CLI_BUILD` | Reported CLI build | `1030252320` |
 | `OPENCODE_ANTIGRAVITY_VERSION` | IDE login version | `2.5.5` |
 | `OPENCODE_ANTIGRAVITY_OS` | Reported `os_type` | CLI `linux`; IDE login `windows` |
 | `OPENCODE_ANTIGRAVITY_ARCH` | Reported `arch` | `amd64` |
 
-The request User-Agent defaults to the captured Linux CLI build `1019769835` with `auth_method=consumer`, regardless of your platform. CLI version and build overrides are independent of the IDE version. OS and architecture overrides apply to both identities.
+The request User-Agent defaults to the captured Linux CLI build `1030252320` with `auth_method=consumer`, regardless of your platform. CLI version and build overrides are independent of the IDE version. OS and architecture overrides apply to both identities.
 
 ## Web search
 

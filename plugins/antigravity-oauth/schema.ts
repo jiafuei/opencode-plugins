@@ -387,33 +387,37 @@ export function normalizeSchemaForCCA(value: unknown): Schema {
 /**
  * Function-declaration parameters must be object-rooted even when a scalar
  * schema is otherwise valid. The result is in the native client's protojson
- * shape.
+ * shape, with enum-name or enum-number types.
  */
-export function normalizeToolSchemaForCCA(value: unknown): unknown {
+export function normalizeToolSchemaForCCA(value: unknown, numericTypes: boolean): unknown {
   const normalized = normalizeSchemaForCCA(value);
   return toNativeSchema(
     normalized.type === "object" ? normalized : CCA_FALLBACK_SCHEMA,
+    numericTypes,
   );
 }
 
+/** Schema proto `Type` enum, indexed by number. */
+const PROTO_TYPES = ["TYPE_UNSPECIFIED", "STRING", "NUMBER", "INTEGER", "BOOLEAN", "ARRAY", "OBJECT", "NULL"];
+
 /**
- * The native schema converter's output: enum-name types, fields in Schema
+ * The native schema converter's output: enum types, fields in Schema
  * proto order, sorted property maps, int64 bounds as protojson strings, and
  * no `title`/`propertyOrdering` (the converter never sets them).
  */
-function toNativeSchema(node: Schema): JsonObject {
+function toNativeSchema(node: Schema, numericTypes: boolean): JsonObject {
   const result: JsonObject = {};
-  if (node.type !== undefined) result.type = node.type.toUpperCase();
+  if (node.type !== undefined) result.type = numericTypes ? PROTO_TYPES.indexOf(node.type.toUpperCase()) : node.type.toUpperCase();
   if (node.format !== undefined) result.format = node.format;
   if (node.description !== undefined) result.description = node.description;
   if (node.default !== undefined) result.default = node.default;
-  if (node.items) result.items = toNativeSchema(node.items);
+  if (node.items) result.items = toNativeSchema(node.items, numericTypes);
   if (node.minItems !== undefined) result.minItems = String(node.minItems);
   if (node.maxItems !== undefined) result.maxItems = String(node.maxItems);
   if (node.enum !== undefined) result.enum = node.enum;
   if (node.properties) {
     result.properties = Object.fromEntries(
-      Object.entries(node.properties).sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, schema]) => [name, toNativeSchema(schema)]),
+      Object.entries(node.properties).sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, schema]) => [name, toNativeSchema(schema, numericTypes)]),
     );
   }
   if (node.required !== undefined) result.required = node.required;

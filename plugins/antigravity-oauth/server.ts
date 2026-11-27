@@ -4,6 +4,7 @@ import { goFetch } from "./transport.ts";
 import { AntigravityRpc } from "./rpc.ts";
 import {
   ANTIGRAVITY_DAILY_ENDPOINT,
+  COMPACTION_ON_DEMAND,
   COMPACTION_PROMPT,
   COMPACTION_RESUME_HEADER,
   PROVIDER_ID,
@@ -13,6 +14,7 @@ import {
   createCcaSseUnwrap,
   createSessionState,
   describeInBandError,
+  localTimestamp,
   randomSignedDecimalSessionId,
   providerModels,
   readInBandError,
@@ -188,6 +190,8 @@ export default Plugin.define({
     }>();
     /** Sessions with a native compaction in flight; its request carries the native summary prompt. */
     const nativeCompactions = new Set<string>();
+    // Sessions whose running compaction the user triggered.
+    const manualCompactions = new Set<string>();
     // The Gemini serializer flattens error results into ordinary text. Keep
     // their call IDs from the typed messages before that distinction is lost.
     const failedToolCalls = new Map<string, Set<string>>();
@@ -414,7 +418,8 @@ export default Plugin.define({
         if (model.disabled) throw new Error(`Antigravity model "${wireModelId}" is unavailable. ${model.tagDescription ?? ""}`.trim());
         const args = await request.json() as Parameters<typeof rewriteBodyForAntigravity>[0]["args"];
         if (mode === "native-compaction") {
-          args.contents.push({ role: "user", parts: [{ text: COMPACTION_PROMPT }] });
+          const prompt = COMPACTION_PROMPT + (manualCompactions.has(evt.sessionID) ? COMPACTION_ON_DEMAND : "");
+          args.contents.push({ role: "user", parts: [{ text: prompt }] });
         }
         const envelope = rewriteBodyForAntigravity({
           args,
@@ -510,10 +515,12 @@ export default Plugin.define({
 
     // Native compaction (opt in with the provider's `compaction.type: "native"`;
     // the hook needs an OpenCode build that has it): the native summary prompt
-    // over the full history, and the native resume message as the new window.
+    // over the full history, and the native `<CONTEXT_SUMMARY>` message as the
+    // new window.
     await (ctx.session.hook as typeof ctx.session.hook & NativeCompactionHook)(
       "experimental.compaction.native",
       async (event: NativeCompaction) => {
+        const generatedAt = Date.now();
         nativeCompactions.add(event.sessionID);
         const { content } = await event.send({ options: {} }).finally(() => nativeCompactions.delete(event.sessionID));
         const summary = content
@@ -524,29 +531,36 @@ export default Plugin.define({
         if (!summary) throw new Error("Antigravity compaction returned no summary");
         // The native message lists the latest ten user requests. Core retains the
         // user's own messages since the last compaction (typed text first); earlier
-        // requests ride on the previous resume message, which follows that window's
-        // latest user request.
+        // requests ride on the previous summary message, which precedes that
+        // window's request in progress.
         const previous = event.messages.findLastIndex((message) => message.content[0]?.metadata?.requests);
-        const latest = event.retained.length
-          ? event.retained.slice(-1)
-          : previous > 0 ? event.messages.slice(previous - 1, previous) : [];
         const requests = [
           ...(event.messages[previous]?.content[0]!.metadata!.requests ?? []),
           ...event.retained.flatMap(({ content: [part] }) => (part?.type === "text" && part.text!.trim() ? [part.text!] : [])),
         ].slice(-10);
         const resume = [
           COMPACTION_RESUME_HEADER,
+          "The following is a summary of the conversation history that has been truncated to fit within the context window:",
           "",
-          "You are continuing work on the task described above, but you have lost access to the full conversation history, and need to resume work efficiently using the progress summary below:",
+          `This summary was generated at ${localTimestamp(generatedAt)}.`,
           "",
           "# User Requests",
-          "The following were user requests from the truncated conversation in chronological order:",
+          "The following were the most recent user requests in chronological order:",
           ...requests.map((text, index) => `${index + 1}. ${text}`),
           "",
+          "# Previous Session Summary:",
           summary,
+          "</CONTEXT_SUMMARY>",
         ].join("\n");
+        // A user-triggered window is the summary alone, and the user's next
+        // request follows it. An automatic one keeps the request in progress.
+        const latest = manualCompactions.has(event.sessionID)
+          ? []
+          : event.retained.length
+            ? event.retained.slice(-1)
+            : previous >= 0 ? event.messages.slice(previous + 1, previous + 2) : [];
         event.result = {
-          replacement: [...latest, { role: "user", content: [{ type: "text", text: resume, metadata: { requests } }] }],
+          replacement: [{ role: "user", content: [{ type: "text", text: resume, metadata: { requests } }] }, ...latest],
         };
       },
       { providerID: PROVIDER_ID },
@@ -653,7 +667,12 @@ export default Plugin.define({
         }
         // Like the native client, compaction continues the trajectory; the
         // next request only rebases the shrunken history.
+        if (event.type === "session.compaction.started" && event.data.reason === "manual") {
+          manualCompactions.add(event.data.sessionID);
+        }
+        if (event.type === "session.compaction.failed") manualCompactions.delete(event.data.sessionID);
         if (event.type === "session.compaction.ended") {
+          manualCompactions.delete(event.data.sessionID);
           const state = sessionStates.get(event.data.sessionID)?.trajectories.get("primary");
           if (state) state.rebase = true;
         }

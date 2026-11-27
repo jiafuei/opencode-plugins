@@ -1,12 +1,11 @@
 /**
  * Fetch-compatible clients for the calls this plugin makes itself, framed like
  * the native Antigravity clients. Bun's fetch sorts header names and adds
- * `Accept` and `Connection`; node:https and node:http2 send headers exactly as
- * given. They take plain-object headers and string or URLSearchParams bodies,
- * and buffer the (decompressed) response.
+ * `Accept` and `Connection`; node:https sends headers exactly as given. They
+ * take plain-object headers and string or URLSearchParams bodies, and buffer
+ * the (decompressed) response.
  */
 
-import http2 from "node:http2";
 import https from "node:https";
 import zlib from "node:zlib";
 
@@ -25,7 +24,7 @@ function toResponse(status: number, headers: ResponseHeaders, chunks: Buffer[]):
           : raw;
   const out = new Headers();
   for (const [name, value] of Object.entries(headers)) {
-    if (name.startsWith(":") || name === "content-encoding" || name === "content-length" || value === undefined) continue;
+    if (name === "content-encoding" || name === "content-length" || value === undefined) continue;
     for (const entry of [value].flat()) out.append(name, String(entry));
   }
   return new Response(body, { status, headers: out });
@@ -74,45 +73,4 @@ export const nodeFetch = ((url: string, init: RequestInit = {}) => {
   if (body !== undefined) headers["content-length"] = String(Buffer.byteLength(body));
   const sorted = Object.entries(headers).sort(([a], [b]) => (a < b ? -1 : 1));
   return http1(url, init, body, { ...Object.fromEntries(sorted), Host: new URL(url).host, Connection: "close" });
-}) as typeof fetch;
-
-/**
- * The language server's Go HTTP/2 client (token refresh): pseudo-headers,
- * the given headers, then content-length, accept-encoding, and user-agent.
- */
-export const go2Fetch = ((url: string, init: RequestInit = {}) => {
-  const target = new URL(url);
-  const { "User-Agent": userAgent, "Accept-Encoding": acceptEncoding, ...rest } = init.headers as Record<string, string>;
-  const body = String(init.body);
-  return new Promise<Parameters<typeof toResponse>>((resolve, reject) => {
-    const session = http2.connect(target.origin);
-    const fail = (error: unknown) => {
-      session.destroy();
-      reject(error);
-    };
-    session.on("error", fail);
-    const stream = session.request(
-      {
-        ":authority": target.host,
-        ":method": init.method ?? "GET",
-        ":path": `${target.pathname}${target.search}`,
-        ":scheme": "https",
-        ...Object.fromEntries(Object.entries(rest).map(([name, value]) => [name.toLowerCase(), value])),
-        "content-length": String(Buffer.byteLength(body)),
-        "accept-encoding": acceptEncoding!,
-        "user-agent": userAgent!,
-      },
-      { signal: init.signal ?? undefined },
-    );
-    let headers: ResponseHeaders = {};
-    const chunks: Buffer[] = [];
-    stream.on("response", (received) => (headers = received));
-    stream.on("data", (chunk: Buffer) => chunks.push(chunk));
-    stream.on("end", () => {
-      session.close();
-      resolve([Number(headers[":status"]), headers, chunks]);
-    });
-    stream.on("error", fail);
-    stream.end(body);
-  }).then((raw) => toResponse(...raw));
 }) as typeof fetch;

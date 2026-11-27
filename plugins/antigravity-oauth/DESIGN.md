@@ -2,8 +2,8 @@
 
 How the plugin follows captured Antigravity clients. For installation and usage, see the [README](README.md).
 
-Inference and control-plane requests use the Linux CLI identity captured on November 13, 2026. OAuth login remains
-on the earlier Windows IDE identity. Request envelopes and trajectory bookkeeping still follow the earlier IDE capture.
+Inference, control-plane, and token-refresh requests use the Linux CLI 1.5.18 identity captured on November 27, 2026.
+OAuth login remains on the earlier Windows IDE identity.
 
 ## Login and provisioning
 
@@ -15,15 +15,16 @@ on the earlier Windows IDE identity. Request envelopes and trajectory bookkeepin
 - Login and provisioning requests (token exchange, userinfo, `loadCodeAssist`, `onboardUser`) carry the IDE's
   Electron-side identity: `google-api-nodejs-client` user agents, `x-goog-api-client: gl-node/22.21.1`, and the
   snake_case `ide_type` / `ide_version` / `ide_name` metadata.
-- Token refreshes carry the language server's Go client identity (`Go-http-client/2.0` over HTTP/2, sorted form
+- Token refreshes carry the language server's Go client identity (`Go-http-client/1.1` over HTTP/1.1, sorted form
   fields), since that client refreshes tokens for inference.
-- These plugin-owned calls go through `node:https` / `node:http2` rather than Bun's `fetch`, so header order, case, and
-  `Connection` handling match the respective native client.
+- These plugin-owned calls go through `node:https` rather than Bun's `fetch`, so header order, case, and `Connection`
+  handling match the respective native client. Go-side calls send Host, User-Agent, Content-Length, then their other
+  headers.
 
 ## Model discovery
 
 The model list is the native agent picker: the `agentModelSorts` ids returned by `fetchAvailableModels` (sent with the
-account's project), in picker order. Discovery uses the daily endpoint with a 5-second timeout, and the result is
+account's project), in picker order, without the Orchestrator entries (they depend on the native client's planning). Discovery uses the daily endpoint with a 5-second timeout, and the result is
 bound to the connection that produced it. Failed discovery or an empty picker result falls back to the snapshot
 table in the README.
 
@@ -42,9 +43,11 @@ the configured `baseURL`.
 
 - URL: `POST <endpoint>/v1internal:streamGenerateContent?alt=sse` (or `:generateContent` for non-stream calls).
 - Envelope: `project` (from the credential metadata), `model` (the variant's wire id), `userAgent: "antigravity"`,
-  `requestType: "agent"`, and `requestId = agent/<agentId>/<timestamp>/<trajectoryId>/<step>`, with labels
-  `last_execution_id`, `last_step_index`, `model_enum` (from the catalog), `trajectory_id`, `used_claude`,
-  `used_claude_conservative`, and `used_non_gemini_model`.
+  `requestType: "agent"`, and `requestId = agent/<agentId>/<timestamp>/<trajectoryId>/<step>`, with labels in key
+  order: `cascade_id` and `root_cascade_id` (both the agent id), `last_execution_id`, `last_step_index`, `model_enum`
+  (from the catalog), `request_id` (a fresh UUID per request), `trajectory_id`,
+  `trajectory_source: "CORTEX_TRAJECTORY_SOURCE_CLI"`, `used_claude`, `used_claude_conservative`, and
+  `used_non_gemini_model`.
 - Per-session identity: stable `agentId`/`trajectoryId` and a random signed-decimal `sessionId`. The step index is
   derived from the conversation the way the native trajectory counts it (each user message, model message, and tool
   result is a step, plus one checkpoint step), so a retry of the same history repeats its step. Each new user turn
@@ -54,7 +57,7 @@ the configured `baseURL`.
 - Headers are rebuilt from scratch with the language server's set: the bearer token (the OAuth access token OpenCode
   sends as `x-goog-api-key`), the IDE user agent, `Content-Type: application/json`, and `Accept-Encoding: gzip`. No
   OpenCode, Gemini-client, or plugin-private header reaches Cloud Code Assist.
-- The User-Agent is `antigravity/cli/1.5.7 (aidev_client; os_type=linux; arch=amd64; cl=1019769835; auth_method=consumer)`,
+- The User-Agent is `antigravity/cli/1.5.18 (aidev_client; os_type=linux; arch=amd64; cl=1030252320; auth_method=consumer)`,
   regardless of the host platform. Environment overrides can change the CLI version, build, OS, and architecture.
 
 ### Bodies
@@ -65,11 +68,13 @@ Bodies use the native key order.
 - `generationConfig` holds only the catalog's `maxOutputTokens` and thinking config. Catalog `thinkingLevel`
   (`LOW`/`MEDIUM`/`HIGH`, or an unknown numeric enum such as Hydrogen XHigh's `100`) takes precedence over `thinkingBudget`.
   OpenCode's sampling settings (temperature, topP, topK, stop sequences, seed) are not sent.
-- Gemini and Claude agent requests omit `toolConfig`, matching the November capture, except OpenCode's step-limit
+- Gemini and Claude agent requests omit `toolConfig`, matching the November captures, except OpenCode's step-limit
   `none`, which Claude gets as `NONE`. GPT-OSS retains `VALIDATED`. Earlier verification found GPT-OSS leaks raw
   harmony tokens under `NONE`, and Claude rejects `ANY` while thinking is on.
-- Tools are sent one declaration per `Tool`, sorted by name. Schemas are converted from `parametersJsonSchema` into the
-  native converter's shape: uppercase type names, sorted `properties`, no `title` or `propertyOrdering`, with
+- Tools are sent as one `Tool` holding every declaration, in OpenCode's order. Schemas are converted from
+  `parametersJsonSchema` into the native converter's shape: uppercase type names (enum numbers such as `6` for
+  `OBJECT` on models whose thinking level has no enum name, such as XHigh), sorted `properties`, no `title` or
+  `propertyOrdering`, with
   `format`, `pattern`, `minimum`/`maximum`, `minLength`/`maxLength`, and `minItems`/`maxItems` kept in proto field
   order (int64 bounds as strings). `anyOf`/`oneOf` are folded, null unions collapsed, and unsupported keywords
   stripped.
@@ -92,27 +97,31 @@ Bodies use the native key order.
 
 ### Auxiliary requests
 
-Auxiliary requests use the `checkpoint` envelope (`requestId = checkpoint/<uuid>`, no labels)
+Titles and ordinary compaction use the `checkpoint` envelope (`requestId = checkpoint/<uuid>`, no labels)
 with the conversation's session id. Titles preserve OpenCode's selected model, prompt, and generation settings.
 Ordinary compaction preserves OpenCode's selected model, prompt, and generation settings. Its history and tool schemas
 receive only the CCA compatibility conversion. The settings below apply only to opt-in native compaction.
-Native compaction goes to the current model with its thinking config and the conversation's tools.
+Native compaction is a step of the primary trajectory: `requestId = checkpoint/<agentId>/<timestamp>/<trajectoryId>/<step>`
+with the agent labels. It goes to the current model with its thinking config and the conversation's tools.
 Gemini uses 32,768 output tokens and omits `toolConfig`; non-Gemini models retain 16,384 tokens and `toolConfig: NONE`.
 The history replays with the
-conversation's cached annotations and the summary prompt stays plain user text. Transient generation keeps its
+conversation's cached annotations and the summary prompt stays plain user text. A user-triggered compaction appends the
+native `ON-DEMAND COMPACTION:` note to the prompt. Transient generation keeps its
 selected model. Request rewriting has three modes: `agent`, `passthrough`, and `native-compaction`.
 Only agent trajectories allocate replay maps and step counters. Native compaction uses the primary conversation's
 state; passthrough requests need only its session ID.
 
 ### Compaction
 
-Compaction continues the primary trajectory like the native client: the trajectory id stays, the step never moves
-backwards, and the execution only changes when the latest user turn does. Plain-text summaries (the native resume
-message, OpenCode's `<conversation-checkpoint>`) are not wrapped as user requests.
+Compaction continues the primary trajectory like the native client: the trajectory id stays, the next request's step
+moves past the compaction's checkpoint step, and the execution only changes when the latest user turn does. Plain-text
+summaries (the native `<CONTEXT_SUMMARY>` message, OpenCode's `<conversation-checkpoint>`) are not wrapped as user
+requests.
 
-With native compaction enabled, the full history goes out with the native summary prompt, and the new window is the
-latest user request plus the native `# Resuming from a compaction` message (the last ten user requests and the
-summary).
+With native compaction enabled, the full history goes out with the native summary prompt. The new window opens with
+the native `<CONTEXT_SUMMARY>` message: its generation time, the last ten user requests, and the summary. After a
+user-triggered compaction the summary stands alone and the user's next request follows it; after an automatic one the
+request in progress follows it. The plugin tells the two apart from the `session.compaction.started` reason.
 
 ### Side calls
 
@@ -132,12 +141,13 @@ the daily endpoint.
 
 ## Known differences from the native client
 
-- Generation requests go through OpenCode's `fetch` (Bun): it sorts header names, adds `Accept: */*` and
-  `Connection: keep-alive`, and sends `Content-Length` because OpenCode core buffers the hooked body (the native client
-  streams it chunked). TLS handshakes differ for every call.
+- Generation requests go through OpenCode's `fetch` (Bun): it sorts header names and adds `Accept: */*` and
+  `Connection: keep-alive`. TLS handshakes differ for every call.
 - Tool timestamps, per-turn metadata, and the signature-to-model map live in memory: after a restart, replayed history
   gets fresh timestamps and Claude tier-switch detection only covers new signatures.
 - `<ADDITIONAL_METADATA>` has no editor-state section (open files, cursor), since OpenCode has no editor.
 - OpenCode's summary compaction sends only the older part of the history with its own prompt, and later requests open
-  with its `<conversation-checkpoint>` message. The native step after compaction also advances past the checkpoint;
-  the plugin only keeps it from moving backwards.
+  with its `<conversation-checkpoint>` message.
+- The native `<CONTEXT_SUMMARY>` message also lists subagents and points at local transcript files. OpenCode has
+  neither, so those sections are left out. Native subagent labels (`parent_cascade_id`, `subagent_type`) are not sent.
+- Only user-triggered native compactions were captured; the automatic window layout is inferred.

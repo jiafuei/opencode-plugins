@@ -9,7 +9,7 @@
  * mocked. Errors carry status/message only — never credential material.
  */
 
-import { go2Fetch, nodeFetch } from "./transport.ts";
+import { goFetch, nodeFetch } from "./transport.ts";
 import {
   ANTIGRAVITY_DAILY_ENDPOINT,
   getAntigravityNodeUserAgent,
@@ -183,9 +183,9 @@ export async function exchangeToken(
 /** Refresh an access token; preserves the (possibly rotated) refresh token. */
 export async function refreshToken(
   storedRefreshToken: string,
-  fetcher: typeof fetch = go2Fetch,
+  fetcher: typeof fetch = goFetch,
 ): Promise<Pick<OAuthCredentials, "refresh" | "access" | "expires">> {
-  // golang.org/x/oauth2 over HTTP/2: sorted form keys, Go's default user agent.
+  // golang.org/x/oauth2 over HTTP/1.1: sorted form keys, Go's default user agent.
   const data = await postToken(
     {
       client_id: CLIENT_ID,
@@ -196,7 +196,7 @@ export async function refreshToken(
     {
       "Content-Type": "application/x-www-form-urlencoded",
       "Accept-Encoding": "gzip",
-      "User-Agent": "Go-http-client/2.0",
+      "User-Agent": "Go-http-client/1.1",
     },
     fetcher,
   );

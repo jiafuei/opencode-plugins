@@ -1,11 +1,11 @@
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, mock, setSystemTime, test } from "bun:test";
 import plugin from "./server.ts";
-import { ANTIGRAVITY_DAILY_ENDPOINT as DAILY, COMPACTION_PROMPT, WIRE_MODEL_HEADER } from "./wire.ts";
+import { ANTIGRAVITY_DAILY_ENDPOINT as DAILY, COMPACTION_ON_DEMAND, COMPACTION_PROMPT, WIRE_MODEL_HEADER, localTimestamp } from "./wire.ts";
 
 // Route the native-framed transports through the global fetch the tests mock.
 mock.module("./transport.ts", () => {
   const viaGlobalFetch = ((url: string, init: RequestInit) => globalThis.fetch(url, init)) as typeof fetch;
-  return { goFetch: viaGlobalFetch, nodeFetch: viaGlobalFetch, go2Fetch: viaGlobalFetch };
+  return { goFetch: viaGlobalFetch, nodeFetch: viaGlobalFetch };
 });
 
 interface StoredCredential {
@@ -192,8 +192,9 @@ describe("provider registration", () => {
           "claude-x-low": entry("Claude X (Low)"),
           "claude-x-high": entry("Claude X (High)"),
           "tab-only": entry("Tab"),
+          "gemini-pro-orchestrator": entry("Orchestrator"),
         },
-        agentModelSorts: [{ groups: [{ modelIds: ["claude-x-high", "claude-x-low", "missing"] }] }],
+        agentModelSorts: [{ groups: [{ modelIds: ["claude-x-high", "claude-x-low", "gemini-pro-orchestrator", "missing"] }] }],
       });
     });
     try {
@@ -201,7 +202,7 @@ describe("provider registration", () => {
       await Bun.sleep(10);
       let added: any;
       await harness.edit("provider", { add: (definition: unknown) => (added = definition) });
-      // Only the native agent picker's models are offered.
+      // Only the native agent picker's models are offered, without Orchestrator entries.
       expect(added.models.map((model: any) => model.id)).toEqual(["claude-x"]);
       expect(added.models[0].variants.map((variant: any) => variant.id)).toEqual(["low", "high"]);
       expect(added.sourceConnection).toMatchObject({ type: "credential", id: "cred-1" });
@@ -384,7 +385,7 @@ describe("web search provider", () => {
       expect(mock.calls[0]!.init.signal).toBe(signal);
       const headers = new Headers(mock.calls[0]!.init.headers);
       expect(headers.get("authorization")).toBe("Bearer at-live");
-      expect(headers.get("user-agent")).toBe("antigravity/cli/1.5.7 (aidev_client; os_type=linux; arch=amd64; cl=1019769835; auth_method=consumer)");
+      expect(headers.get("user-agent")).toBe("antigravity/cli/1.5.18 (aidev_client; os_type=linux; arch=amd64; cl=1030252320; auth_method=consumer)");
       expect(JSON.parse(String(mock.calls[0]!.init.body))).toMatchObject({
         project: "proj-42",
         model: "gemini-3.5-flash-lite",
@@ -457,7 +458,7 @@ describe("session HTTP hooks", () => {
       expect([...headers.keys()].sort()).toEqual(["accept-encoding", "authorization", "content-type", "user-agent"]);
       expect(headers.get("accept-encoding")).toBe("gzip");
       expect(headers.get("authorization")).toBe("Bearer at-live");
-      expect(headers.get("user-agent")).toBe("antigravity/cli/1.5.7 (aidev_client; os_type=linux; arch=amd64; cl=1019769835; auth_method=consumer)");
+      expect(headers.get("user-agent")).toBe("antigravity/cli/1.5.18 (aidev_client; os_type=linux; arch=amd64; cl=1030252320; auth_method=consumer)");
 
       const wireBody = JSON.parse(String(call.init.body));
       expect(wireBody).toMatchObject({ project: "proj-42", model: "claude-opus-5-5-high", userAgent: "antigravity", requestType: "agent" });
@@ -482,9 +483,21 @@ describe("session HTTP hooks", () => {
     await expect(harness.send("ses-1", nativeRequest("claude-opus-4-6-thinking", { contents: [] }))).rejects.toThrow(
       /not in the current model catalog/,
     );
-    await expect(harness.send("ses-1", nativeRequest("gemini-4-carbon-disabled", { contents: [] }))).rejects.toThrow(
-      /Ultra plan subscribers/,
+    const mock = mockFetch(() =>
+      Response.json({
+        models: {
+          "gemini-x-disabled": { displayName: "Gemini X", disabled: true, tagDescription: "Gemini X is Ultra-only.", maxTokens: 1, maxOutputTokens: 1 },
+        },
+        agentModelSorts: [{ groups: [{ modelIds: ["gemini-x-disabled"] }] }],
+      }),
     );
+    try {
+      await harness.emit({ type: "credential.switched", data: { integrationID: "google-antigravity" } });
+      await Bun.sleep(10);
+      await expect(harness.send("ses-1", nativeRequest("gemini-x-disabled", { contents: [] }))).rejects.toThrow(/Ultra-only/);
+    } finally {
+      mock.restore();
+    }
   });
 
   test("OpenCode retries stay on the daily endpoint after a failure", async () => {
@@ -555,14 +568,14 @@ describe("session HTTP hooks", () => {
       expect(labels.last_execution_id).toBeDefined();
 
       await harness.emit({ type: "session.compaction.ended", data: { sessionID: "ses-compact", reason: "auto" } });
-      const window = [turn("second"), turn("# Resuming from a compaction\n\nsummary")];
+      const window = [turn("<CONTEXT_SUMMARY>\nsummary\n</CONTEXT_SUMMARY>"), turn("second")];
       const after = await send(window);
-      expect(after.body.request.contents[1]).toEqual(window[1]);
+      expect(after.body.request.contents[0]).toEqual(window[0]);
       expect(after.body.request.labels).toMatchObject({
         trajectory_id: labels.trajectory_id,
         last_execution_id: labels.last_execution_id,
       });
-      expect(Number(after.body.request.labels.last_step_index)).toBeGreaterThanOrEqual(Number(labels.last_step_index));
+      expect(Number(after.body.request.labels.last_step_index)).toBeGreaterThan(Number(labels.last_step_index));
       expect(after.body.request.sessionId).toBe(before.body.request.sessionId);
       expect(new URL(after.url).origin).toBe(DAILY);
       expect(mock.calls.filter((call) => call.url.includes("writeTrajectoryAcls"))).toHaveLength(1);
@@ -652,16 +665,18 @@ describe("session HTTP hooks", () => {
     }
   });
 
-  test("native compaction sends the native prompt and installs the native resume window", async () => {
+  test("native compaction sends the native prompt and installs the native summary window", async () => {
     const harness = makeHarness(OAUTH_AUTH);
     const mock = mockFetch(() => sseResponse([]));
+    const now = new Date("2026-11-27T02:40:56Z");
+    setSystemTime(now);
     const turn = (text: string) => ({ role: "user", parts: [{ text }] });
     const message = (role: string, text: string) => ({ role, content: [{ type: "text", text }] });
     const resume = (requests: string[]) => ({
       role: "user",
       content: [{
         type: "text",
-        text: `# Resuming from a compaction\n\nYou are continuing work on the task described above, but you have lost access to the full conversation history, and need to resume work efficiently using the progress summary below:\n\n# User Requests\nThe following were user requests from the truncated conversation in chronological order:\n${requests.map((text, index) => `${index + 1}. ${text}`).join("\n")}\n\n<summary>S</summary>`,
+        text: `<CONTEXT_SUMMARY>\nThe following is a summary of the conversation history that has been truncated to fit within the context window:\n\nThis summary was generated at ${localTimestamp(now.getTime())}.\n\n# User Requests\nThe following were the most recent user requests in chronological order:\n${requests.map((text, index) => `${index + 1}. ${text}`).join("\n")}\n\n# Previous Session Summary:\n<summary>S</summary>\n</CONTEXT_SUMMARY>`,
         metadata: { requests },
       }],
     });
@@ -686,24 +701,40 @@ describe("session HTTP hooks", () => {
         [message("user", "a"), message("assistant", "ok"), message("user", "b")],
         [message("user", "a"), message("user", "b")],
       );
+      // The checkpoint is a labelled step of the primary trajectory.
       const body = JSON.parse(String(mock.calls.at(-1)!.init.body));
       expect(body).toMatchObject({ model: "gemini-3.8-flash-medium", requestType: "checkpoint" });
+      const [, agentId, , trajectoryId, step] = primary.requestId.split("/");
+      expect(body.requestId).toMatch(new RegExp(`^checkpoint/${agentId}/\\d+/${trajectoryId}/\\d+$`));
+      expect(Number(body.requestId.split("/").at(-1))).toBeGreaterThan(Number(step));
+      expect(body.request.labels.trajectory_id).toBe(trajectoryId);
       expect(body.request.sessionId).toBe(primary.request.sessionId);
       expect(body.request.contents[0]).toEqual(primary.request.contents[0]);
       expect(body.request.contents.at(-1)).toEqual({ role: "user", parts: [{ text: COMPACTION_PROMPT }] });
-      expect(first).toEqual([message("user", "b"), resume(["a", "b"])]);
+      // An automatic compaction keeps the request in progress after the summary.
+      expect(first).toEqual([resume(["a", "b"]), message("user", "b")]);
 
-      // Earlier requests come from the previous resume message, never the resume text itself.
+      // Earlier requests come from the previous summary message, never the summary text itself.
       const latest = {
         role: "user",
         content: [{ type: "text", text: "c" }, { type: "media", media: { source: { type: "url", url: "https://x/c.png", mediaType: "image/png" } } }],
       };
       const second = await compact([...first, message("assistant", "ok"), latest], [latest]);
-      expect(second).toEqual([latest, resume(["a", "b", "c"])]);
+      expect(second).toEqual([resume(["a", "b", "c"]), latest]);
 
       // Compacting again before another user request keeps that window's latest request.
       expect(await compact([...second, message("assistant", "more")], [])).toEqual(second);
+
+      // A user-triggered compaction adds the on-demand note, and its window is the summary alone.
+      await harness.emit({ type: "session.compaction.started", data: { sessionID: "ses-native", reason: "manual" } });
+      const manual = await compact([...second, message("assistant", "more")], []);
+      expect(JSON.parse(String(mock.calls.at(-1)!.init.body)).request.contents.at(-1)).toEqual({
+        role: "user",
+        parts: [{ text: COMPACTION_PROMPT + COMPACTION_ON_DEMAND }],
+      });
+      expect(manual).toEqual([resume(["a", "b", "c"])]);
     } finally {
+      setSystemTime();
       mock.restore();
     }
   });

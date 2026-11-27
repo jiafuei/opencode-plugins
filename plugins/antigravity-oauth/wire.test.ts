@@ -21,11 +21,11 @@ describe("antigravity user agent", () => {
   test("matches the captured CLI language server fingerprint", () => {
     const version = process.env.OPENCODE_ANTIGRAVITY_CLI_VERSION;
     delete process.env.OPENCODE_ANTIGRAVITY_CLI_VERSION;
-    expect(getAntigravityUserAgent()).toBe("antigravity/cli/1.5.7 (aidev_client; os_type=linux; arch=amd64; cl=1019769835; auth_method=consumer)");
+    expect(getAntigravityUserAgent()).toBe("antigravity/cli/1.5.18 (aidev_client; os_type=linux; arch=amd64; cl=1030252320; auth_method=consumer)");
     process.env.OPENCODE_ANTIGRAVITY_CLI_VERSION = "9.9.9";
     process.env.OPENCODE_ANTIGRAVITY_OS = "darwin";
     process.env.OPENCODE_ANTIGRAVITY_ARCH = "arm64";
-    expect(getAntigravityUserAgent()).toBe("antigravity/cli/9.9.9 (aidev_client; os_type=darwin; arch=arm64; cl=1019769835; auth_method=consumer)");
+    expect(getAntigravityUserAgent()).toBe("antigravity/cli/9.9.9 (aidev_client; os_type=darwin; arch=arm64; cl=1030252320; auth_method=consumer)");
     delete process.env.OPENCODE_ANTIGRAVITY_OS;
     delete process.env.OPENCODE_ANTIGRAVITY_ARCH;
     if (version === undefined) delete process.env.OPENCODE_ANTIGRAVITY_CLI_VERSION;
@@ -56,9 +56,13 @@ describe("session envelope", () => {
     const first = advanceEnvelope(state, [user("a")], model);
     expect(first.requestId).toMatch(new RegExp(`^agent/${state.agentId}/\\d+/${state.trajectoryId}/2$`));
     expect(first.labels).toEqual({
+      cascade_id: state.agentId,
       last_step_index: "1",
       model_enum: "MODEL_PLACEHOLDER_M320",
+      request_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      root_cascade_id: state.agentId,
       trajectory_id: state.trajectoryId,
+      trajectory_source: "CORTEX_TRAJECTORY_SOURCE_CLI",
       used_claude: "false",
       used_claude_conservative: "false",
       used_non_gemini_model: "false",
@@ -75,8 +79,9 @@ describe("session envelope", () => {
     expect(stepOf(third.requestId)).toBe(7);
     expect(third.labels["last_execution_id"]).toBe(execution);
 
-    // Retries of the same history reproduce the identity.
-    expect(advanceEnvelope(state, toolTurn, model).labels).toEqual(third.labels);
+    // Retries of the same history reproduce the step and execution; each request gets its own id.
+    const retry = advanceEnvelope(state, toolTurn, model);
+    expect(retry.labels).toEqual({ ...third.labels, request_id: expect.not.stringMatching(third.labels["request_id"]!) });
 
     // Four batched results are four steps; the next user turn moves the execution on.
     const batched = advanceEnvelope(state, [...toolTurn, call("y"), results("y1", "y2", "y3", "y4"), user("d")], model);
@@ -86,6 +91,10 @@ describe("session envelope", () => {
     // Compacted history never moves the step backwards.
     const compacted = advanceEnvelope(state, [user("summary"), user("e")], model);
     expect(stepOf(compacted.requestId)).toBe(13);
+
+    // After a compaction the step moves past the checkpoint.
+    state.rebase = true;
+    expect(stepOf(advanceEnvelope(state, [user("summary"), user("e")], model).requestId)).toBe(14);
   });
 
   test("model family flags stay set once a non-Gemini model is used", () => {
@@ -209,7 +218,7 @@ describe("body rewrite", () => {
     expect(state.usedClaude).toBe(false);
   });
 
-  test("Gemini compaction is a checkpoint on the current model without a toolConfig override", () => {
+  test("Gemini compaction is a labelled checkpoint step on the current model without a toolConfig override", () => {
     const state = createSessionState();
     const args = {
       ...baseArgs(),
@@ -221,7 +230,9 @@ describe("body rewrite", () => {
 
     const body = rewrite({ ...args, contents: [...args.contents, user("Summarize")] }, "gemini-3.8-flash-medium", state, "native-compaction");
     expect(body).toMatchObject({ model: "gemini-3.8-flash-medium", requestType: "checkpoint" });
-    expect(Object.keys(body.request)).toEqual(["contents", "systemInstruction", "tools", "generationConfig", "sessionId"]);
+    expect(body.requestId).toMatch(new RegExp(`^checkpoint/${state.agentId}/\\d+/${state.trajectoryId}/${steps + 1}$`));
+    expect(body.request.labels).toMatchObject({ trajectory_id: state.trajectoryId, last_step_index: String(steps) });
+    expect(Object.keys(body.request)).toEqual(["contents", "systemInstruction", "tools", "labels", "generationConfig", "sessionId"]);
     expect(body.request.toolConfig).toBeUndefined();
     expect(body.request.generationConfig).toEqual({
       maxOutputTokens: 32768,
@@ -237,7 +248,6 @@ describe("body rewrite", () => {
       result,
       user("Summarize"),
     ]);
-    expect(state.historySteps).toBe(steps);
   });
 
   test("omits Gemini toolConfig and retains non-Gemini tool modes", () => {
@@ -419,12 +429,9 @@ describe("body rewrite", () => {
       },
     ];
     const body = rewrite(args, "claude-opus-5-5-high");
-    // Like the native client, each declaration gets its own Tool, sorted by name.
-    expect(body.request.tools).toHaveLength(2);
-    const [legacy, declaration] = body.request.tools.map((tool: Record<string, any>) => {
-      expect(tool.functionDeclarations).toHaveLength(1);
-      return tool.functionDeclarations[0];
-    });
+    // Like the native client, all declarations share one Tool in their given order.
+    expect(body.request.tools).toHaveLength(1);
+    const [declaration, legacy] = body.request.tools[0].functionDeclarations;
     expect(declaration.parametersJsonSchema).toBeUndefined();
     // Native protojson shape: enum-name types, sorted property maps, and int64 bounds as strings.
     expect(declaration.parameters).toEqual({
@@ -443,6 +450,11 @@ describe("body rewrite", () => {
     // Fields follow Schema proto declaration order.
     expect(Object.keys(declaration.parameters.properties.path)).toEqual(["type", "format", "pattern"]);
     expect(legacy).toEqual({ name: "legacy", description: "", parameters: { type: "OBJECT", properties: {} } });
+
+    // XHigh models (no thinking-level enum name) get enum-number types.
+    const xhigh = rewrite(args, "gemini-4-neon-xhigh").request.tools[0].functionDeclarations[0].parameters;
+    expect(xhigh.type).toBe(6);
+    expect(xhigh.properties.tags).toEqual({ type: 5, items: { type: 1, maxLength: "20" }, minItems: "1" });
   });
 
   test("repairs incompatible subschemas without erasing the tool parameters", () => {
@@ -863,7 +875,8 @@ describe("provider model registration", () => {
     expect(hydrogen.headers).toEqual({ [WIRE_MODEL_HEADER]: "gemini-4-hydrogen-xhigh" });
     expect(hydrogen.variants.map((variant) => variant.id)).toEqual(["low", "medium", "high", "xhigh"]);
     expect(hydrogen.limit.output).toBe(262144);
-    expect(models["gemini-4-carbon-disabled"]!.enabled).toBe(false);
+    const disabled = providerModels({ carbon: { ...SNAPSHOT_CATALOG["gemini-4-carbon-high"]!, displayName: "Gemini 4 Carbon", disabled: true } });
+    expect(disabled[0]!.enabled).toBe(false);
     // A single tier needs no variants.
     expect(models["gpt-oss-120b"]!.variants).toEqual([]);
     expect(models["gpt-oss-120b"]!.capabilities.input).toEqual(["text"]);

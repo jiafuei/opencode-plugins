@@ -9,7 +9,7 @@ interface AvailableModels {
 
 /**
  * Best-effort live agent catalog: the native picker's `agentModelSorts` ids,
- * in order, with their model entries. Undefined retains the snapshot catalog.
+ * in order and without Orchestrator entries, with their model entries. Undefined retains the snapshot catalog.
  */
 export async function discoverModels(
   accessToken: string,
@@ -26,7 +26,10 @@ export async function discoverModels(
     if (!response.ok) return;
     const payload = (await response.json()) as AvailableModels;
     const ids = (payload.agentModelSorts ?? []).flatMap((sort) => (sort.groups ?? []).flatMap((group) => group.modelIds ?? []));
-    const catalog = Object.fromEntries([...new Set(ids)].filter((id) => payload.models?.[id]).map((id) => [id, payload.models![id]!]));
+    // Orchestrator entries rely on native client-side planning.
+    const catalog = Object.fromEntries(
+      [...new Set(ids)].filter((id) => payload.models?.[id] && !id.includes("orchestrator")).map((id) => [id, payload.models![id]!]),
+    );
     if (Object.keys(catalog).length > 0) return { catalog, webSearchModelId: payload.webSearchModelIds?.[0] };
   } catch {
     // Model discovery is optional; login and inference report auth failures.

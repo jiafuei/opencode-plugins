@@ -32,12 +32,12 @@ export function getAntigravityVersion(): string {
 
 /**
  * User-Agent of the captured CLI language server:
- * `antigravity/cli/1.5.7 (aidev_client; os_type=linux; arch=amd64; cl=1019769835; auth_method=consumer)`.
+ * `antigravity/cli/1.5.18 (aidev_client; os_type=linux; arch=amd64; cl=1030252320; auth_method=consumer)`.
  * CLI version/build overrides are separate from the IDE version.
  */
 export function getAntigravityUserAgent(): string {
-  const version = process.env.OPENCODE_ANTIGRAVITY_CLI_VERSION || "1.5.7";
-  const build = process.env.OPENCODE_ANTIGRAVITY_CLI_BUILD || "1019769835";
+  const version = process.env.OPENCODE_ANTIGRAVITY_CLI_VERSION || "1.5.18";
+  const build = process.env.OPENCODE_ANTIGRAVITY_CLI_BUILD || "1030252320";
   const os = process.env.OPENCODE_ANTIGRAVITY_OS || "linux";
   const arch = process.env.OPENCODE_ANTIGRAVITY_ARCH || "amd64";
   return `antigravity/cli/${version} (aidev_client; os_type=${os}; arch=${arch}; cl=${build}; auth_method=consumer)`;
@@ -81,47 +81,58 @@ Your summary must be structured, concise, and actionable. Optimize for enabling 
 Include the following sections:
 
 1. **Task Overview**
-   - The user's core request and success criteria
-   - Constraints, preferences, or scope boundaries they specified
+   - The user's core request, success criteria, and requested deliverables. Record any target IDs, URLs, or reporting recipients from the request.
+   - Scope boundaries or task-specific constraints
    - Any ambiguities that were resolved (and how)
 
 2. **Progress**
    - What has been completed, with concrete references (file paths,
-     resource identifiers, tool outputs, URLs, etc.)
-   - Key artifacts produced and their current state
-   - What is in progress but incomplete, and its current state
+     test or verification commands run and their outcomes, resource identifiers, tool outputs, URLs, etc.)
+   - Key plans, design docs, or artifacts produced and their current state
+   - Skills, documentation, or reference files that were read or inspected
+   - What is in progress or only inspected/planned, and its current state. Distinguish completed edits from files that were only read or partially edited, and do not mark unverified test commands as completed or passed.
 
 3. **Key Findings**
    - Technical constraints, requirements, or domain details uncovered
    - Decisions made and their rationale
-   - Errors encountered and their resolutions
+
+4. **Errors & Fixes**
+   This list should be exhaustive across the entire session so that no resolved or unresolved failure is omitted:
+   - All errors, failed commands, or test/build failures encountered during the session. Include both errors that were resolved or worked around and any unresolved failures, with specific error messages and root causes.
+   - How each error was fixed or worked around, and any user feedback on the error
    - Approaches that were tried and abandoned (and why—this prevents
      the successor from repeating them)
 
-4. **Active Context**
-   - State of any external resources, sessions, or environments in use
+5. **Active Context**
+   - State of any external resources, sessions, environments, or multi-agent context, such as parent or child agents in use.
    - Relevant intermediate results, hypotheses, or working assumptions
    - Dependencies between components or steps
 
-5. **Next Steps**
-   - Specific actions needed to complete the task, in priority order
-   - Known blockers or open questions that must be resolved
-   - For each step, note any prerequisites or risks
+6. **Next Steps**
+   The next steps should provide all information required to continue working on the task. This includes any remaining features, bugs, points of investigation, and verification items. This list should be exhaustive, so that an agent working with this list can complete the full original task end-to-end. For example:
+   - Remaining steps from any agreed plan, design doc, or active workflows and instructions, in priority order. Preserve specific uncompleted items rather than collapsing checklists into high-level summaries.
+   - Remaining files to create, modify, move, copy, or delete, with the key changes needed in each
+   - Remaining verification steps, test or build commands, or deliverables needed to complete the task
+   - Any required cleanup, such as removing temporary files, debug code, or temporary configuration changes.
+   - Known blockers, open questions, prerequisites, or risks for each step
 
-6. **Commitments & Constraints**
+7. **Commitments & Constraints**
+   - Standing rules, personas, or response formatting requirements from user instructions, rules files, or reference documents.
    - Promises made to the user (e.g., "I said I would do X before Y")
    - User preferences or style requirements
    - Any boundaries the user set on approach, tools, or scope
 
-Be concise but complete—err on the side of including anything that would
-prevent duplicate work, repeated mistakes, or broken promises. Do not include
-information that is obvious from the task description itself.
+Be concise but complete—err on the side of including concrete details needed to
+prevent duplicate work, omitted plan steps, repeated mistakes, or broken promises.
 
 Wrap your response in <summary></summary> tags.
 `;
 
+/** Appended to the compaction prompt when the user triggered the compaction. */
+export const COMPACTION_ON_DEMAND = "\n\nON-DEMAND COMPACTION:\nThe user triggered this compaction. Follow any instructions in their latest message, if present.";
+
 /** Opens the native post-compaction message, which (like the summary prompt) is sent as plain user text. */
-export const COMPACTION_RESUME_HEADER = "# Resuming from a compaction";
+export const COMPACTION_RESUME_HEADER = "<CONTEXT_SUMMARY>";
 
 // ---------------------------------------------------------------------------
 // Agent model catalog
@@ -153,8 +164,15 @@ const GEMINI = "API_PROVIDER_GOOGLE_GEMINI";
 const THINKING_LEVELS = ["UNSPECIFIED", "LOW", "MEDIUM", "HIGH"];
 const TIERS = ["low", "medium", "high", "xhigh"];
 
-/** The native agent model picker captured on 2026-11-13; used until live discovery succeeds. */
+/** The native agent model picker captured on 2026-11-27 (without Orchestrator entries); used until live discovery succeeds. */
 export const SNAPSHOT_CATALOG: WireCatalog = {
+  "gemini-4-neon-high": { displayName: "Gemini 4 Neon (High)", model: "MODEL_PLACEHOLDER_M532", apiProvider: GEMINI, supportsImages: true, thinkingLevel: 3, maxTokens: 1048576, maxOutputTokens: 262144 },
+  "gemini-4-neon-xhigh": { displayName: "Gemini 4 Neon (XHigh)", model: "MODEL_PLACEHOLDER_M535", apiProvider: GEMINI, supportsImages: true, thinkingLevel: 100, maxTokens: 1048576, maxOutputTokens: 262144 },
+  "gemini-4-neon-medium": { displayName: "Gemini 4 Neon (Medium)", model: "MODEL_PLACEHOLDER_M533", apiProvider: GEMINI, supportsImages: true, thinkingLevel: 2, maxTokens: 1048576, maxOutputTokens: 262144 },
+  "gemini-4-neon-low": { displayName: "Gemini 4 Neon (Low)", model: "MODEL_PLACEHOLDER_M534", apiProvider: GEMINI, supportsImages: true, thinkingLevel: 1, maxTokens: 1048576, maxOutputTokens: 262144 },
+  "gemini-4-carbon-medium": { displayName: "Gemini 4 Carbon (Medium)", model: "MODEL_PLACEHOLDER_M437", apiProvider: GEMINI, supportsImages: true, thinkingLevel: 2, maxTokens: 1048576, maxOutputTokens: 262144 },
+  "gemini-4-carbon-high": { displayName: "Gemini 4 Carbon (High)", model: "MODEL_PLACEHOLDER_M427", apiProvider: GEMINI, supportsImages: true, thinkingLevel: 3, maxTokens: 1048576, maxOutputTokens: 262144 },
+  "gemini-4-carbon-low": { displayName: "Gemini 4 Carbon (Low)", model: "MODEL_PLACEHOLDER_M438", apiProvider: GEMINI, supportsImages: true, thinkingLevel: 1, maxTokens: 1048576, maxOutputTokens: 262144 },
   "gemini-4-argon-medium": { displayName: "Gemini 4 Argon (Medium)", model: "MODEL_PLACEHOLDER_M418", apiProvider: GEMINI, supportsImages: true, thinkingLevel: 2, maxTokens: 1048576, maxOutputTokens: 65536 },
   "gemini-4-argon-high": { displayName: "Gemini 4 Argon (High)", model: "MODEL_PLACEHOLDER_M417", apiProvider: GEMINI, supportsImages: true, thinkingLevel: 3, maxTokens: 1048576, maxOutputTokens: 65536 },
   "gemini-4-argon-low": { displayName: "Gemini 4 Argon (Low)", model: "MODEL_PLACEHOLDER_M419", apiProvider: GEMINI, supportsImages: true, thinkingLevel: 1, maxTokens: 1048576, maxOutputTokens: 65536 },
@@ -172,7 +190,6 @@ export const SNAPSHOT_CATALOG: WireCatalog = {
   "claude-sonnet-5-5-medium": { displayName: "Claude Sonnet 5.5 (Medium)", model: "MODEL_PLACEHOLDER_M404", apiProvider: ANTHROPIC, supportsImages: true, thinkingLevel: 2, maxTokens: 1000000, maxOutputTokens: 128000 },
   "claude-sonnet-5-5-high": { displayName: "Claude Sonnet 5.5 (High)", model: "MODEL_PLACEHOLDER_M405", apiProvider: ANTHROPIC, supportsImages: true, thinkingLevel: 3, maxTokens: 1000000, maxOutputTokens: 128000 },
   "gpt-oss-120b-medium": { displayName: "GPT-OSS 120B (Medium)", model: "MODEL_OPENAI_GPT_OSS_120B_MEDIUM", apiProvider: "API_PROVIDER_OPENAI_VERTEX", thinkingBudget: 8192, maxTokens: 131072, maxOutputTokens: 32768 },
-  "gemini-4-carbon-disabled": { displayName: "Gemini 4 Carbon", model: "MODEL_PLACEHOLDER_M670", apiProvider: GEMINI, supportsImages: true, thinkingLevel: 2, maxTokens: 1048576, maxOutputTokens: 262144, disabled: true, tagDescription: "Gemini 4 Carbon is currently available to Ultra plan subscribers." },
 };
 
 /**
@@ -280,7 +297,7 @@ export function createSessionState(sessionId = randomSignedDecimalSessionId()): 
 }
 
 /** RFC 3339 local time with offset, like the native client's metadata: `2026-10-03T18:37:29+08:00`. */
-function localTimestamp(ms: number): string {
+export function localTimestamp(ms: number): string {
   const offset = -new Date(ms).getTimezoneOffset();
   const local = new Date(ms + offset * 60_000).toISOString().slice(0, 19);
   if (offset === 0) return `${local}Z`;
@@ -294,11 +311,13 @@ function localTimestamp(ms: number): string {
  * count: one step per content, one per tool result, plus the checkpoint step
  * that follows the first reply; `labels.last_step_index` trails it by one. A
  * new user turn starts a new execution and labels carry the previous one.
+ * Native compaction checkpoints are trajectory steps too.
  */
 export function advanceEnvelope(
   state: AntigravitySessionState,
   contents: Array<Record<string, any>>,
   model: WireModel,
+  requestType: "agent" | "checkpoint" = "agent",
 ): { requestId: string; labels: Record<string, string> } {
   let steps = 1;
   let userTurns = 0;
@@ -308,7 +327,9 @@ export function advanceEnvelope(
     if (!results && content.role === "user") userTurns++;
   }
   if (contents.some((content) => content.role === "model")) steps++;
-  if (steps < state.historySteps) state.stepOffset += state.historySteps - steps;
+  // After a compaction the step continues past the checkpoint's own step.
+  if (state.rebase) state.stepOffset += state.historySteps - steps + 1;
+  else if (steps < state.historySteps) state.stepOffset += state.historySteps - steps;
   state.historySteps = steps;
   const step = steps + state.stepOffset;
 
@@ -325,15 +346,18 @@ export function advanceEnvelope(
   state.usedClaude ||= model.apiProvider === ANTHROPIC;
   state.usedNonGemini ||= model.apiProvider !== GEMINI;
 
-  const labels: Record<string, string> = {};
+  const labels: Record<string, string> = { cascade_id: state.agentId };
   if (state.lastExecutionId) labels["last_execution_id"] = state.lastExecutionId;
   labels["last_step_index"] = String(step - 1);
   if (model.model) labels["model_enum"] = model.model;
+  labels["request_id"] = crypto.randomUUID();
+  labels["root_cascade_id"] = state.agentId;
   labels["trajectory_id"] = state.trajectoryId;
+  labels["trajectory_source"] = "CORTEX_TRAJECTORY_SOURCE_CLI";
   labels["used_claude"] = String(state.usedClaude);
   labels["used_claude_conservative"] = String(state.usedClaude);
   labels["used_non_gemini_model"] = String(state.usedNonGemini);
-  return { requestId: `agent/${state.agentId}/${Date.now()}/${state.trajectoryId}/${step}`, labels };
+  return { requestId: `${requestType}/${state.agentId}/${Date.now()}/${state.trajectoryId}/${step}`, labels };
 }
 
 // ---------------------------------------------------------------------------
@@ -358,13 +382,17 @@ export type BodyRewriteOptions = {
 /**
  * Wrap a standard Gemini generateContent payload in the Antigravity Cloud
  * Code Assist envelope, in the native client's key order. Agent requests get
- * the catalog's output cap and thinking config, VALIDATED function calling,
- * native user turns and tool results, session labels, and session id.
- * Checkpoint calls leave the trajectory untouched. Titles preserve OpenCode's
- * request; compaction uses the current model and captured generation settings.
+ * the catalog's output cap and thinking config, native user turns and tool
+ * results, session labels, and session id. Native compaction is a labelled
+ * checkpoint step of the trajectory; other checkpoint calls leave it untouched.
+ * Titles preserve OpenCode's request; native compaction uses the current model
+ * and captured generation settings.
  */
 export function rewriteBodyForAntigravity(options: BodyRewriteOptions): Record<string, any> {
   const { args, logicalModelId, wireModelId, model, projectId, sessionId, mode } = options;
+  // The native client sends schema types as enum numbers for models whose
+  // thinking level has no enum name (XHigh).
+  const numericTypes = model.thinkingLevel !== undefined && THINKING_LEVELS[model.thinkingLevel] === undefined;
   // The native system prompt is one text part.
   const systemInstruction = args.systemInstruction && {
     role: "user",
@@ -388,7 +416,7 @@ The USER will send you requests, which you must always prioritize addressing. Us
       request: {
         ...args,
         contents: normalizeContentsForAntigravity(args.contents, logicalModelId, model.apiProvider === ANTHROPIC, undefined, options.failedToolCalls),
-        ...(args.tools ? { tools: normalizeTools(args.tools) } : {}),
+        ...(args.tools ? { tools: normalizeTools(args.tools, numericTypes) } : {}),
         sessionId,
       },
       model: wireModelId,
@@ -416,7 +444,7 @@ The USER will send you requests, which you must always prioritize addressing. Us
   const request: Record<string, any> = {
     contents,
     ...(systemInstruction ? { systemInstruction } : {}),
-    ...(args.tools ? { tools: normalizeTools(args.tools) } : {}),
+    ...(args.tools ? { tools: normalizeTools(args.tools, numericTypes) } : {}),
   };
   // Only the catalog's thinking config; OpenCode's sampling settings are not
   // part of the native request.
@@ -428,11 +456,13 @@ The USER will send you requests, which you must always prioritize addressing. Us
 
   if (mode === "native-compaction") {
     if (model.apiProvider !== GEMINI) request["toolConfig"] = { functionCallingConfig: { mode: "NONE" } };
+    const envelope = advanceEnvelope(state, contents, model, "checkpoint");
+    request["labels"] = envelope.labels;
     request["generationConfig"] = { maxOutputTokens: model.apiProvider === GEMINI ? 32768 : 16384, ...(thinkingConfig ? { thinkingConfig } : {}) };
     request["sessionId"] = sessionId;
     return {
       project: projectId,
-      requestId: `checkpoint/${crypto.randomUUID()}`,
+      requestId: envelope.requestId,
       request,
       model: wireModelId,
       userAgent: "antigravity",
@@ -601,18 +631,16 @@ function normalizeContentsForAntigravity(
 /**
  * Normalize tool declarations for Cloud Code Assist: normalize both legacy
  * `parameters` and the `parametersJsonSchema` field emitted by OpenCode's
- * Gemini client into the CCA `parameters` form. Like the native client, each
- * declaration gets its own Tool, sorted by function name.
+ * Gemini client into the CCA `parameters` form. Like the native client, all
+ * declarations share one Tool, in OpenCode's order.
  */
-function normalizeTools(tools: Array<Record<string, any>>): Array<Record<string, any>> {
-  return tools
-    .flatMap((tool) => tool.functionDeclarations as Array<Record<string, any>>)
-    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-    .map((declaration) => {
-      const { parameters, parametersJsonSchema, ...rest } = declaration;
-      const schema = Object.hasOwn(declaration, "parameters") ? parameters : parametersJsonSchema;
-      return { functionDeclarations: [{ ...rest, parameters: normalizeToolSchemaForCCA(schema) }] };
-    });
+function normalizeTools(tools: Array<Record<string, any>>, numericTypes: boolean): Array<Record<string, any>> {
+  const declarations = tools.flatMap((tool) => tool.functionDeclarations as Array<Record<string, any>>).map((declaration) => {
+    const { parameters, parametersJsonSchema, ...rest } = declaration;
+    const schema = Object.hasOwn(declaration, "parameters") ? parameters : parametersJsonSchema;
+    return { ...rest, parameters: normalizeToolSchemaForCCA(schema, numericTypes) };
+  });
+  return [{ functionDeclarations: declarations }];
 }
 
 // ---------------------------------------------------------------------------
