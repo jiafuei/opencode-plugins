@@ -53,6 +53,14 @@ export default Plugin.define({
     );
     // Search providers whose opencode provider is currently available, keyed by ID with display names.
     let available = new Map<string, string>();
+    // Providers receive only the query, so the calling session is recorded by query while its websearch call runs.
+    const searchSessions = new Map<string, string>();
+    await ctx.tool.hook("execute.before", async (event) => {
+      if (event.tool === "websearch") searchSessions.set((event.input as { query: string }).query, event.sessionID);
+    });
+    await ctx.tool.hook("execute.after", async (event) => {
+      if (event.tool === "websearch") searchSessions.delete((event.input as { query: string }).query);
+    });
 
     await ctx.websearch.transform((editor) => {
       for (const [id, name] of available) {
@@ -116,6 +124,7 @@ export default Plugin.define({
                   const { url } = await ctx.rpc(ClaudeOAuthRpc).prepareSearch({
                     integrationID: provider.integrationID ?? id,
                     body: await request.text(), beta: request.headers.get("anthropic-beta") ?? undefined,
+                    sessionID: searchSessions.get(query),
                   }, { signal: request.signal });
                   return fetch(url, { method: "POST", signal: request.signal });
                 }) as typeof fetch,
@@ -123,7 +132,8 @@ export default Plugin.define({
               return {
                 model: anthropic(modelID),
                 maxOutputTokens: subscription && /^claude-(?:opus-5|(?:sonnet|haiku)-5-5)/.test(modelID) ? 128000 : 64000,
-                providerOptions: { anthropic: { effort: "low" } satisfies AnthropicLanguageModelOptions },
+                // Subscription searches match Claude Code's, which run at the session's default high effort.
+                providerOptions: { anthropic: { effort: subscription ? "high" : "low" } satisfies AnthropicLanguageModelOptions },
                 toolChoice: "auto",
                 tools: { web_search: subscription ? anthropic.tools.webSearch_20250305({ maxUses: 8 }) : anthropic.tools.webSearch_20260209() },
               };
@@ -132,7 +142,10 @@ export default Plugin.define({
               ...request,
               abortSignal: signal,
               maxRetries: 0,
-              prompt: `Search the live web for this query and return a concise, factual answer grounded in the retrieved content. Include useful details and cite sources.\n\n${query}`,
+              // Claude subscription searches send Claude Code's own search prompt.
+              prompt: entry.type === "anthropic" && auth?.type === "oauth"
+                ? `Perform a web search for the query: ${query}`
+                : `Search the live web for this query and return a concise, factual answer grounded in the retrieved content. Include useful details and cite sources.\n\n${query}`,
             });
             // Preserve API errors (including 429) instead of the aggregate promises' NoOutputGeneratedError.
             for await (const part of result.fullStream) if (part.type === "error") throw part.error;

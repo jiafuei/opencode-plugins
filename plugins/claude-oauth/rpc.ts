@@ -9,7 +9,11 @@ export const ClaudeOAuthRpc = Rpc.define({
   events: {},
   methods: {
     prepareSearch: {
-      input: Schema.toStandardSchemaV1(Schema.Struct({ integrationID: Schema.String, body: Schema.String, beta: Schema.optional(Schema.String) })),
+      input: Schema.toStandardSchemaV1(Schema.Struct({
+        integrationID: Schema.String, body: Schema.String, beta: Schema.optional(Schema.String),
+        // The session whose websearch tool call issued this search.
+        sessionID: Schema.optional(Schema.String),
+      })),
       output: Schema.toStandardSchemaV1(Schema.Struct({ url: Schema.String })),
     },
     usage: {

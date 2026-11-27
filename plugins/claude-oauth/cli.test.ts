@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import net from "node:net";
 import { gzipSync } from "node:zlib";
-import { cliHeaders, patchCliCch, rewriteCliBody } from "./cli_wire.ts";
+import { cliHeaders, patchCliCch, rewriteCliBody, type CliAttribution } from "./cli_wire.ts";
 import { createCliRelay } from "./cli_transport.ts";
 import { OAUTH_CREDENTIAL, setupPlugin } from "./test_harness.ts";
 
@@ -84,9 +84,9 @@ test("billing suffix follows the original user text, or the first non-reminder t
     { type: "text", text: "<system-reminder>metadata</system-reminder>" },
     { type: "text", text },
   ] }] }), { sessionId: "s", requestClass: "main", firstUserText }).json).system[0].text;
-  // Claude Code 2.1.321 sent this suffix for a prompt opening with this text.
-  expect(suffix("injected context before the actual prompt", "This session is being continued")).toContain("cc_version=2.1.321.655;");
-  expect(suffix("This session is being continued")).toContain("cc_version=2.1.321.655;");
+  // Suffix for this text under 2.1.332; the algorithm matched all 150 requests in the November 27 capture.
+  expect(suffix("injected context before the actual prompt", "This session is being continued")).toContain("cc_version=2.1.332.cf6;");
+  expect(suffix("This session is being continued")).toContain("cc_version=2.1.332.cf6;");
 });
 
 test("Claude 4 models lose the newer betas, Haiku reorders, and unknown models get the current set", () => {
@@ -117,6 +117,15 @@ test("auxiliary searches, side queries, titles, and structured output keep disti
   expect(profile({ tools: [] })).toContain("claude-code-side-query-2026-09-29");
   expect(profile({ tools: [] }, true)).not.toContain("side-query");
   expect(profile({ tools: [], output_config: { format: { type: "json_schema", schema: { type: "object" } } } })).toContain("structured-outputs-2025-12-15");
+});
+
+test("1p request class follows Claude Code's mapping", () => {
+  const requestClass = (attribution: CliAttribution) => cliHeaders(new Headers({ authorization: "t" }), attribution,
+    rewriteCliBody(JSON.stringify(BODY), attribution), "id", 0)["x-claude-1p-request-class"];
+  expect(requestClass({ sessionId: "s", requestClass: "auxiliary", title: true })).toBe("summary-extraction");
+  expect(requestClass({ sessionId: "s", requestClass: "subagent", agentId: "a1" })).toBe("blocking-subagent");
+  expect(requestClass({ sessionId: "s", requestClass: "compaction" })).toBe("main");
+  expect(requestClass({ sessionId: "s", requestClass: "auxiliary" })).toBe("main");
 });
 
 test("relay controls actual header order/casing, drops late trace headers, and decompresses responses", async () => {

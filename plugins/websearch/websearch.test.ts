@@ -4,6 +4,8 @@ import * as https from "node:https";
 import { OAUTH_CREDENTIAL, setupPlugin } from "../claude-oauth/test_harness.ts";
 import plugin from "./server.ts";
 
+const toolHooks: Record<string, (event: any) => Promise<void>> = {};
+
 async function searchProvider(
   id: string,
   credential: Record<string, unknown> | undefined,
@@ -31,6 +33,7 @@ async function searchProvider(
       reload: async () => {},
     },
     event: { subscribe: async function* () {} },
+    tool: { hook: async (name: string, callback: any) => void (toolHooks[name] = callback) },
   } as any);
   transform({ add: (definition: unknown) => added.push(definition) });
   return added.find((definition) => definition.id === id);
@@ -158,13 +161,16 @@ test.each([
     return http.request(new URL("v1/messages", upstream.url), { ...options, agent: undefined }, callback);
   }) as typeof https.request);
   try {
+    const prepared: any[] = [];
     const provider = await searchProvider("anthropic", OAUTH_CREDENTIAL,
       { providers: { anthropic: { model } } }, undefined,
-      () => oauth.rpcMethods);
+      () => ({ prepareSearch: (input: any, options: any) => (prepared.push(input), oauth.rpcMethods.prepareSearch(input, options)) }));
+    await toolHooks["execute.before"]!({ tool: "websearch", sessionID: "ses_search", input: { query: "latest news" } });
     // A refreshed credential must be resolved when preparing each search, not captured at setup.
     oauth.state.credential = { ...OAUTH_CREDENTIAL, access: "refreshed-access" };
     const results = await provider.execute({ query: "latest news" }, { signal: new AbortController().signal });
     expect(results).toEqual([{ url: "https://example.com", title: "Example", content: "Grounded answer", time: {} }]);
+    expect(prepared[0].sessionID).toBe("ses_search");
     const { headers, body } = captures[0]!;
     expect(headers.get("authorization")).toBe("Bearer refreshed-access");
     expect(headers.get("x-api-key")).toBeNull();
@@ -177,13 +183,15 @@ test.each([
     expect(body.max_tokens).toBe(maxTokens);
     expect(body.tools).toEqual([{ type: "web_search_20250305", name: "web_search", max_uses: 8 }]);
     expect(body.tool_choice).toEqual({ type: "auto" });
+    expect(Object.keys(body).slice(3, 5)).toEqual(["tools", "tool_choice"]);
+    expect(body.output_config).toEqual({ effort: "high" });
     expect(body.system).toHaveLength(3);
     expect(body.system[0].text).toContain(`cc_entrypoint=${profile};`);
     expect(body.system[0].text).not.toContain("cch=00000");
-    expect(body.system[2].text).toBe("You are an assistant for performing a web search tool use");
+    expect(body.system[2].text).toBe("You run a web search for another Claude model, which is waiting on the result and can search again. Search once, then reply with a brief summary of the results.");
     expect(JSON.stringify(body)).not.toContain("cache_control");
     expect(body.diagnostics).toBeUndefined();
-    expect(body.messages[0].content[0].text).toContain("latest news");
+    expect(body.messages[0].content[0].text).toBe("Perform a web search for the query: latest news");
     expect(JSON.parse(body.metadata.user_id).account_uuid).toBe("acct-test-123");
     expect(oauth.state.sessions).toEqual({});
   } finally {

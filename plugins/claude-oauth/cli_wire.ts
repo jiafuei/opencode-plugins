@@ -3,8 +3,8 @@ import { deriveDeviceId } from "./local_storage.ts";
 
 export const CLI_PROFILE = {
   id: "cli",
-  version: "2.1.321",
-  userAgent: "claude-cli/2.1.321 (external, cli)",
+  version: "2.1.332",
+  userAgent: "claude-cli/2.1.332 (external, cli)",
   billingEntrypoint: "cli",
   systemInstruction: "You are Claude Code, Anthropic's official CLI for Claude.",
   toolPrefix: "mcp__oc__",
@@ -13,7 +13,7 @@ export const CLI_PROFILE = {
 export const SDK_CLI_PROFILE = {
   ...CLI_PROFILE,
   id: "sdk-cli",
-  userAgent: "claude-cli/2.1.321 (external, sdk-cli)",
+  userAgent: "claude-cli/2.1.332 (external, sdk-cli)",
   billingEntrypoint: "sdk-cli",
   systemInstruction: "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
 } as const;
@@ -134,7 +134,7 @@ export function rewriteCliBody(body: string, attribution: CliAttribution, attrib
     }
   }
 
-  const incoming = search ? [{ type: "text", text: "You are an assistant for performing a web search tool use" }]
+  const incoming = search ? [{ type: "text", text: "You run a web search for another Claude model, which is waiting on the result and can search again. Search once, then reply with a brief summary of the results." }]
     : typeof params.system === "string" ? [{ type: "text", text: params.system }] : params.system ?? [];
   // Only the harness opening is removed and the environment preamble reworded. Repository
   // instructions, memories, skills, quoted text, and user references to OpenCode remain verbatim.
@@ -198,6 +198,7 @@ export function rewriteCliBody(body: string, attribution: CliAttribution, attrib
     messages: params.messages,
     system,
     tools: params.tools ?? [],
+    ...(params.tool_choice ? { tool_choice: params.tool_choice } : {}),
     metadata: { user_id: JSON.stringify({ device_id: deriveDeviceId(attribution.accountId),
       ...(attribution.accountId ? { account_uuid: attribution.accountId } : {}), session_id: attribution.sessionId }) },
     max_tokens: params.max_tokens,
@@ -293,6 +294,9 @@ export function cliHeaders(
     ...(attribution.compactionKind ? {
       "x-cc-compaction-request": attribution.compactionKind, "x-claude-code-compaction": attribution.compactionKind,
     } : {}),
+    // CC classes titles as summary extraction, subagents as blocking, and the rest (compaction, search, side questions) as main.
+    "x-claude-1p-request-class": attribution.title ? "summary-extraction"
+      : attribution.requestClass === "subagent" ? "blocking-subagent" : "main",
     ...(attribution.agentId ? { "x-claude-code-agent-id": attribution.agentId } : {}),
     ...(attribution.agentType && attribution.requestClass === "subagent" ? { "x-claude-code-agent-type": attribution.agentType } : {}),
     ...(attribution.promptId ? { "x-claude-code-prompt-id": attribution.promptId } : {}),

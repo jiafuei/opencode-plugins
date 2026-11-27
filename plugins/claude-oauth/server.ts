@@ -356,15 +356,18 @@ export default Plugin.define({
     await load();
 
     await ctx.rpc.register(ClaudeOAuthRpc, {
-      prepareSearch: async ({ integrationID, body, beta }, { signal }) => {
+      prepareSearch: async ({ integrationID, body, beta, sessionID }, { signal }) => {
         const connection = await ctx.integration.connection.active(integrationID);
         const credential = connection ? await ctx.integration.connection.resolve(connection) : undefined;
         if (credential?.type !== "oauth" || credential.methodID !== METHOD_ID) {
           throw new Error("Anthropic is not connected with Claude Pro/Max.");
         }
-        // Search has its own attribution and never advances a conversation's request chain.
+        // Like CC's, a search carries its conversation's session and tool history but never advances its request chain.
+        // Searches from sessions on other providers have no Anthropic state and get a session of their own.
+        const state = sessionID ? cliStates.get(sessionID) : undefined;
         const attribution: CliAttribution = {
-          sessionId: randomUUID(), accountId: credential.metadata?.accountId as string | undefined, requestClass: "auxiliary",
+          sessionId: state?.wireId ?? randomUUID(), accountId: credential.metadata?.accountId as string | undefined,
+          requestClass: "auxiliary", toolsUsed: state?.toolsUsed,
         };
         const rewritten = rewriteCliBody(body, attribution, attributionHeader, profile);
         const headers = cliHeaders(new Headers({

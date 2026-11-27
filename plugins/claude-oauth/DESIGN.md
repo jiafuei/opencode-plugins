@@ -10,9 +10,9 @@ When the active Anthropic connection is the Claude Pro/Max OAuth credential, the
 
 ### Profiles
 
-Both profiles follow Linux x64 Claude Code 2.1.321 with the Node v26.12.1 runtime header. The interactive CLI reference
-is the November 10 capture; `sdk-cli` applies these changes while retaining the identity and display differences
-established by the earlier SDK capture. A 2.1.321 SDK capture has not been verified.
+Both profiles follow Linux x64 Claude Code 2.1.332 with the Node v26.12.1 runtime header. The interactive CLI reference
+is the November 27 capture; `sdk-cli` applies these changes while retaining the identity and display differences
+established by the earlier SDK capture. A 2.1.332 SDK capture has not been verified.
 
 | Wire behavior | `cli` | `sdk-cli` |
 | --- | --- | --- |
@@ -48,6 +48,10 @@ Device identity is derived from the plugin's install ID and the OAuth account. N
 - The provider's `max_tokens` is preserved. The plugin does not infer an output limit from a model name.
 - `x-claude-code-sandy-plover` reports tools used across the conversation and its subagents. The list is bounded to
   64 entries and 7,168 bytes, with an incomplete-history marker when truncated.
+- `x-claude-1p-request-class` follows the 2.1.332 client's mapping: `summary-extraction` for titles
+  (`generate_session_title`), `blocking-subagent` for child agents, and `main` for everything else. Compaction, web
+  search, and OpenCode's `generate` requests (`/btw`, cache warming, goal checks) correspond to CC's `compact`,
+  `web_search_tool`, and `side_question` / `cache_touch`, all of which CC sends as `main`.
 
 ### Body
 
@@ -62,6 +66,9 @@ Device identity is derived from the plugin's install ID and the OAuth account. N
   environment:" (see [Third-party classification](#third-party-classification)).
 - Main agent requests use 1-hour caches; child agents use short caches.
   Web searches and tool-less utility requests do not receive cache markers.
+- Web searches send Claude Code's 2.1.332 search system prompt and keep `tool_choice` after `tools`. They carry the
+  calling session's wire ID and tool history, which the websearch plugin passes as the session that issued the
+  `websearch` call (November 27 search capture).
 
 ### Billing header and `cch`
 

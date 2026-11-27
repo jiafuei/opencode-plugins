@@ -44,7 +44,7 @@ Each search uses the provider's connected API key (or its `apiKey` setting), `ba
 
 The built-in `openai` provider also accepts a ChatGPT Pro/Plus subscription, which calls the Codex backend (`https://chatgpt.com/backend-api/codex`) with the account id from the connection. ChatGPT subscriptions only accept Codex-eligible models.
 
-For Claude Pro/Max search, load [`@jiafuei/opencode-claude-oauth`](../claude-oauth) alongside this plugin and connect Anthropic using **Claude Pro/Max**. Select the `anthropic` search provider. Searches use the OAuth plugin's refreshed credential, client profile, and HTTP relay. No `ANTHROPIC_API_KEY` is needed. Subscription searches use Claude Code's `web_search_20250305` tool with up to eight searches per request; API-key searches use `web_search_20260209`. The model remains configurable under `providers.anthropic.model`.
+For Claude Pro/Max search, load [`@jiafuei/opencode-claude-oauth`](../claude-oauth) alongside this plugin and connect Anthropic using **Claude Pro/Max**. Select the `anthropic` search provider. Searches use the OAuth plugin's refreshed credential, client profile, and HTTP relay. No `ANTHROPIC_API_KEY` is needed. Subscription searches use Claude Code's `web_search_20250305` tool with up to eight searches per request; API-key searches use `web_search_20260209`. Subscription searches also send Claude Code's search prompt at high effort, and are attributed to the session whose `websearch` call issued them. The model remains configurable under `providers.anthropic.model`.
 
 For Google Antigravity search, install [`@jiafuei/opencode-antigravity-oauth`](../antigravity-oauth); it registers its own `antigravity` web search provider.
 

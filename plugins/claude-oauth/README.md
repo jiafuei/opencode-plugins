@@ -47,7 +47,7 @@ subscription.
 }
 ```
 
-Both profiles imitate Claude Code 2.1.321: its headers, beta flags, system prompt identity, billing header, and tool
+Both profiles imitate Claude Code 2.1.332: its headers, beta flags, system prompt identity, billing header, and tool
 naming. See [DESIGN.md](DESIGN.md) for exactly what each request carries.
 
 ## Usage limits
@@ -69,7 +69,7 @@ of its mechanisms.
 
 Load [`@jiafuei/opencode-websearch`](../websearch/README.md) and select its `anthropic` search provider to search with your subscription. The websearch plugin configures the model and parses results; this plugin resolves the current OAuth credential and prepares the request using your selected client profile.
 
-Searches are independent auxiliary requests. They do not advance a conversation's request chain or change its prompt indexes.
+Searches are auxiliary requests that carry the calling conversation's session ID and tool history, as Claude Code's do. They do not advance a conversation's request chain or change its prompt indexes. Searches from sessions on other providers get a session ID of their own.
 
 ## Troubleshooting
 
