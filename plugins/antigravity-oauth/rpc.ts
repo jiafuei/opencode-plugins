@@ -11,10 +11,12 @@ export const AntigravityRpc = Rpc.define({
       output: Schema.toStandardSchemaV1(Schema.Struct({
         groups: Schema.Array(Schema.Struct({
           name: Schema.String,
+          description: Schema.String,
           buckets: Schema.Array(Schema.Struct({
             window: Schema.String,
             remainingFraction: Schema.Number,
-            resetTime: Schema.String,
+            resetTime: Schema.optional(Schema.String),
+            description: Schema.optional(Schema.String),
           })),
         })),
       })),

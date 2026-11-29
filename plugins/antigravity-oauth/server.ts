@@ -560,7 +560,8 @@ ${summary}
       { providerID: PROVIDER_ID },
     );
 
-    // The native client's quota summary request (October 3 capture).
+    // The native client's quota summary request (October 3 capture). Since the
+    // November 27 capture, untouched buckets omit resetTime and some omit description.
     await ctx.rpc.register(AntigravityRpc, {
       usage: async () => {
         const connection = await ctx.integration.connection.active(INTEGRATION_ID);
@@ -574,12 +575,17 @@ ${summary}
         });
         if (!response.ok) throw new Error(`Antigravity quota request failed: ${response.status}`);
         const summary = (await response.json()) as {
-          groups: { displayName: string; buckets: { window: string; remainingFraction: number; resetTime: string }[] }[];
+          groups: {
+            displayName: string;
+            description: string;
+            buckets: { window: string; remainingFraction: number; resetTime?: string; description?: string }[];
+          }[];
         };
         return {
           groups: summary.groups.map((group) => ({
             name: group.displayName,
-            buckets: group.buckets.map(({ window, remainingFraction, resetTime }) => ({ window, remainingFraction, resetTime })),
+            description: group.description,
+            buckets: group.buckets.map(({ window, remainingFraction, resetTime, description }) => ({ window, remainingFraction, resetTime, description })),
           })),
         };
       },
