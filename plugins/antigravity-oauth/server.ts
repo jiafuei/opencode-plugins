@@ -582,11 +582,8 @@ ${summary}
           }[];
         };
         return {
-          groups: summary.groups.map((group) => ({
-            name: group.displayName,
-            description: group.description,
-            buckets: group.buckets.map(({ window, remainingFraction, resetTime, description }) => ({ window, remainingFraction, resetTime, description })),
-          })),
+          // Omitted fields must stay absent: an undefined value fails the RPC's JSON encoding.
+          groups: summary.groups.map(({ displayName, description, buckets }) => ({ name: displayName, description, buckets })),
         };
       },
     });
