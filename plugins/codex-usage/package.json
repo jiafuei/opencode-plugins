@@ -5,13 +5,13 @@
   "type": "module",
   "exports": {
     "./server": "./server.ts",
-    "./tui": "./tui.ts",
+    "./tui": "./tui.tsx",
     "./rpc": "./rpc.ts"
   },
   "files": [
     "server.ts",
     "rpc.ts",
-    "tui.ts",
+    "tui.tsx",
     "README.md"
   ],
   "keywords": [
@@ -28,10 +28,17 @@
   },
   "peerDependencies": {
     "@opencode/plugin": ">=2.2.7",
-    "effect": "^4.0.1"
+    "effect": "^4.0.1",
+    "@opentui/core": ">=0.8.4",
+    "@opentui/solid": ">=0.8.4",
+    "solid-js": "^1.9"
   },
   "devDependencies": {
     "@opencode/plugin": ">=2.2.7",
-    "effect": "^4.0.6"
+    "effect": "^4.0.6",
+    "@opencode/theme": ">=2.2.7",
+    "@opentui/core": ">=0.8.4",
+    "@opentui/solid": ">=0.8.4",
+    "solid-js": "1.9.15"
   }
 }
