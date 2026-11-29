@@ -202,7 +202,6 @@ export default Plugin.define({
       if (choice.type === "view") {
         const { content } = await memory.read({ id: entry.file }, location);
         await new Promise<void>((resolve) => {
-          ctx.ui.dialog.set({ size: "large", centered: true });
           ctx.ui.dialog.show(() => {
             ctx.keymap.layer(() => ({
               mode: "modal",
@@ -222,6 +221,8 @@ export default Plugin.define({
               </box>
             );
           }, resolve);
+          // show() resets the size and centering.
+          ctx.ui.dialog.set({ size: "large", centered: true });
         });
         await showMemory(choice.file, history);
         return;
