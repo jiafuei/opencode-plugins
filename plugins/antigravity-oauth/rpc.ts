@@ -16,7 +16,6 @@ export const AntigravityRpc = Rpc.define({
             window: Schema.String,
             remainingFraction: Schema.Number,
             resetTime: Schema.optionalKey(Schema.String),
-            description: Schema.optionalKey(Schema.String),
           })),
         })),
       })),

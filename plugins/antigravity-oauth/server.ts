@@ -561,7 +561,7 @@ ${summary}
     );
 
     // The native client's quota summary request (October 3 capture). Since the
-    // November 27 capture, untouched buckets omit resetTime and some omit description.
+    // November 27 capture, untouched buckets omit resetTime.
     await ctx.rpc.register(AntigravityRpc, {
       usage: async () => {
         const connection = await ctx.integration.connection.active(INTEGRATION_ID);
@@ -578,7 +578,7 @@ ${summary}
           groups: {
             displayName: string;
             description: string;
-            buckets: { window: string; remainingFraction: number; resetTime?: string; description?: string }[];
+            buckets: { window: string; remainingFraction: number; resetTime?: string }[];
           }[];
         };
         return {
