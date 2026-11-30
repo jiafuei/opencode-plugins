@@ -74,7 +74,10 @@ export default Plugin.define({
                 // show() resets the size, and a medium dialog is too narrow for a bar row.
                 ctx.ui.dialog.set({ size: "large" });
               } catch (error) {
-                ctx.ui.toast.show({ variant: "error", title: "Antigravity usage", message: error instanceof Error ? error.message : String(error) });
+                const message = error && typeof error === "object" && "message" in error && typeof error.message === "string"
+                  ? error.message
+                  : typeof error === "object" ? Bun.inspect(error) : String(error);
+                ctx.ui.toast.show({ variant: "error", title: "Antigravity usage", message });
               }
             },
           }],

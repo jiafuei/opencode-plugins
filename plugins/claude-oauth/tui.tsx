@@ -139,7 +139,10 @@ export default Plugin.define({
                 // show() resets the size; scoped limit labels need the extra width.
                 ctx.ui.dialog.set({ size: "xlarge" });
               } catch (error) {
-                ctx.ui.toast.show({ variant: "error", title: "Anthropic usage", message: error instanceof Error ? error.message : String(error) });
+                const message = error && typeof error === "object" && "message" in error && typeof error.message === "string"
+                  ? error.message
+                  : typeof error === "object" ? Bun.inspect(error) : String(error);
+                ctx.ui.toast.show({ variant: "error", title: "Anthropic usage", message });
               }
             },
           }],
