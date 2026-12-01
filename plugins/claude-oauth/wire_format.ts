@@ -1,4 +1,4 @@
-import { CLI_PROFILE, SDK_CLI_PROFILE, type CliProfile } from "./cli_wire.ts";
+import { CLAUDE_DESKTOP_PROFILE, CLI_PROFILE, SDK_CLI_PROFILE, type CliProfile } from "./cli_wire.ts";
 
 // Wire pieces shared by the CLI profiles: profile resolution and bounded
 // response uncloaking. Request rewriting lives in cli_wire.ts.
@@ -6,13 +6,14 @@ import { CLI_PROFILE, SDK_CLI_PROFILE, type CliProfile } from "./cli_wire.ts";
 const SPOOFING_PROFILES: Record<string, CliProfile> = {
   cli: CLI_PROFILE,
   "sdk-cli": SDK_CLI_PROFILE,
+  "claude-desktop": CLAUDE_DESKTOP_PROFILE,
 };
 
 /** Resolve the plugin's spoofingProfile option once at the boundary. Undefined selects SDK CLI. */
 export function resolveSpoofingProfile(value: string | undefined): CliProfile {
   const profile = SPOOFING_PROFILES[value ?? "sdk-cli"];
   if (!profile) {
-    throw new Error(`claude-oauth: unsupported spoofingProfile "${value}" — expected "cli" or "sdk-cli"`);
+    throw new Error(`claude-oauth: unsupported spoofingProfile "${value}" — expected "cli", "sdk-cli", or "claude-desktop"`);
   }
   return profile;
 }

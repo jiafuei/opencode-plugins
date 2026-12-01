@@ -169,9 +169,10 @@ function buildAuthorizeUrl(challenge: string, state: string): string {
 
 interface ClaudeOAuthOptions {
   attributionHeader?: boolean;
+  prevToolDurations?: boolean;
   /**
    * Client identity spoofed on the Anthropic wire: "sdk-cli" (default),
-   * or "cli" (interactive).
+   * "cli" (interactive), or "claude-desktop".
    */
   spoofingProfile?: CliProfile["id"];
 }
@@ -183,6 +184,7 @@ export default Plugin.define({
     // Validated once at the option boundary; unsupported values throw here.
     const profile = resolveSpoofingProfile(options.spoofingProfile);
     const attributionHeader = options.attributionHeader !== false;
+    const prevToolDurations = options.prevToolDurations !== false;
     // The active Anthropic credential when it is this plugin's OAuth grant;
     // the session, tool, and model hooks below are gated on it.
     let oauth: Credential.OAuth | undefined;
@@ -194,6 +196,7 @@ export default Plugin.define({
       parentId?: string;
       rootId: Parameters<typeof ctx.session.get>[0]["sessionID"];
       toolsUsed: Set<string>;
+      pendingTools: Array<{ id: string; name: string; started: number; duration?: number }>;
       firstUserId?: string;
       firstUserText?: string;
       wireId: string;
@@ -246,6 +249,7 @@ export default Plugin.define({
         ...(parent ? { agentId: `a${randomBytes(8).toString("hex")}`, promptId: parent.promptId } : resumed),
         rootId: parent?.rootId ?? sessionID,
         toolsUsed: parent?.toolsUsed ?? new Set(resumed.toolsUsed),
+        pendingTools: [],
         sequence: 0, committed: 0,
       };
       const winner = cliStates.get(sessionID) ?? created;
@@ -469,9 +473,10 @@ export default Plugin.define({
       if (turn !== state.turn) {
         state.turn = turn;
         state.promptId = randomUUID();
-        // Every turn advances the turn index; task notifications are not prompts.
+        state.pendingTools = [];
+        // Every turn advances the turn index; only human prompts advance the prompt index.
         state.turnIndex = (state.turnIndex ?? 0) + 1;
-        state.promptIndex = (state.promptIndex ?? 0) + (state.turnOrigin === "task_notification" ? 0 : 1);
+        state.promptIndex = (state.promptIndex ?? 0) + (state.turnOrigin === "human" ? 1 : 0);
         await persist(event.sessionID, state);
       }
     }, { providerID: "anthropic" });
@@ -483,10 +488,18 @@ export default Plugin.define({
       const state = cliStates.get(event.sessionID);
       if (!oauth || !state) return;
       const name = profile.toolPrefix + event.tool;
+      if (prevToolDurations && event.id) state.pendingTools.push({ id: event.id, name, started: performance.now() });
       if (state.toolsUsed.has(name)) return;
       state.toolsUsed.add(name);
       const root = await cliState(state.rootId);
       await persist(state.rootId, root);
+    });
+
+    await ctx.tool.hook("execute.after", async (event) => {
+      const state = cliStates.get(event.sessionID);
+      if (!prevToolDurations || !oauth || !state) return;
+      const entry = state.pendingTools.find((item) => item.id === event.id && item.duration === undefined);
+      if (entry) entry.duration = Math.max(0, Math.round(performance.now() - entry.started));
     });
 
     // Subscription-billed: zero out costs so usage tracking doesn't report
@@ -513,6 +526,14 @@ export default Plugin.define({
           delete state.contextCompacted;
         }
         const id = randomUUID();
+        let toolDurations: string | undefined;
+        if (prevToolDurations && event.kind === "primary" && state.pendingTools.length) {
+          const done: typeof state.pendingTools = [];
+          const remaining: typeof state.pendingTools = [];
+          for (const entry of state.pendingTools) (entry.duration === undefined ? remaining : done).push(entry);
+          state.pendingTools = remaining;
+          if (done.length) toolDurations = done.map((entry) => `${entry.name}=${entry.duration}`).join(";");
+        }
         const timer = setTimeout(() => cliCalls.delete(id), 60 * 60 * 1000);
         timer.unref();
         cliCalls.set(id, {
@@ -527,6 +548,7 @@ export default Plugin.define({
             // A title request has its own messages; every other kind sends the conversation.
             ...(event.kind === "title" ? { title: true } : { firstUserText: state.firstUserText }),
             toolsUsed: state.toolsUsed,
+            ...(toolDurations ? { prevToolDurations: toolDurations } : {}),
             // CC's compaction billing line carries only the previous request.
             ...(event.kind !== "title" && event.kind !== "compaction" ? { promptId: state.promptId, turnOrigin: state.turnOrigin } : {}),
             ...(event.kind === "primary" ? { promptIndex: state.promptIndex, turnIndex: state.turnIndex } : {}),

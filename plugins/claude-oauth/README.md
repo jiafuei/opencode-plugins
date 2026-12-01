@@ -12,7 +12,7 @@ API billing. OpenCode's API-key methods for Anthropic are unaffected.
 }
 ```
 
-Requires OpenCode ≥ 2.0.15 and [Bun](https://bun.sh) (OpenCode's runtime).
+Requires OpenCode ≥ 2.4.3 and [Bun](https://bun.sh) (OpenCode's runtime).
 
 ## Login
 
@@ -31,13 +31,15 @@ subscription.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `spoofingProfile` | `"cli" \| "sdk-cli"` | `"sdk-cli"` | Which Claude Code client requests imitate. |
+| `spoofingProfile` | `"cli" \| "sdk-cli" \| "claude-desktop"` | `"sdk-cli"` | Which Claude Code client requests imitate. |
 | `attributionHeader` | `boolean` | `true` | Send Claude Code's billing header. The rest of the profile stays when false. |
+| `prevToolDurations` | `boolean` | `true` | Send `x-claude-code-prev-tool-durations` on primary turns after tool execution. |
 
 | Profile | Imitates |
 | --- | --- |
 | `sdk-cli` | Claude Code run through the Claude Agent SDK |
 | `cli` | The interactive Claude Code CLI |
+| `claude-desktop` | Claude Desktop's Agent SDK session (macOS arm64) |
 
 ```json
 {
@@ -47,8 +49,7 @@ subscription.
 }
 ```
 
-Both profiles imitate Claude Code 2.1.332: its headers, beta flags, system prompt identity, billing header, and tool
-naming. See [DESIGN.md](DESIGN.md) for exactly what each request carries.
+All profiles imitate Claude Code 2.1.332: its headers, beta flags, system prompt identity, billing header, and tool naming. See [DESIGN.md](DESIGN.md) for exactly what each request carries.
 
 ## Usage limits
 

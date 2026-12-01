@@ -8,6 +8,10 @@ export const CLI_PROFILE = {
   billingEntrypoint: "cli",
   systemInstruction: "You are Claude Code, Anthropic's official CLI for Claude.",
   toolPrefix: "mcp__oc__",
+  os: "Linux",
+  arch: "x64",
+  timeout: "600",
+  clientHeaders: {} as Record<string, string>,
 } as const;
 
 export const SDK_CLI_PROFILE = {
@@ -18,7 +22,22 @@ export const SDK_CLI_PROFILE = {
   systemInstruction: "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
 } as const;
 
-export type CliProfile = typeof CLI_PROFILE | typeof SDK_CLI_PROFILE;
+export const CLAUDE_DESKTOP_PROFILE = {
+  ...CLI_PROFILE,
+  id: "claude-desktop",
+  userAgent: "claude-cli/2.1.332 (external, claude-desktop, agent-sdk/0.3.331)",
+  billingEntrypoint: "claude-desktop",
+  systemInstruction: "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK.",
+  os: "MacOS",
+  arch: "arm64",
+  timeout: "900",
+  clientHeaders: {
+    "anthropic-client-platform": "desktop_app",
+    "anthropic-client-version": "7.37095.0",
+  } as Record<string, string>,
+} as const;
+
+export type CliProfile = typeof CLI_PROFILE | typeof SDK_CLI_PROFILE | typeof CLAUDE_DESKTOP_PROFILE;
 
 export interface CliAttribution {
   sessionId: string;
@@ -30,6 +49,7 @@ export interface CliAttribution {
   /** Original user text, before the provider merges injected context into user blocks. */
   firstUserText?: string;
   toolsUsed?: ReadonlySet<string>;
+  prevToolDurations?: string;
   promptId?: string;
   turnOrigin?: "human" | "task_notification" | "sdk";
   /** Main-thread turns and the prompts among them, both from 1. */
@@ -44,6 +64,7 @@ export interface CliAttribution {
 
 const IDENTITY = CLI_PROFILE.systemInstruction;
 const AGENT_IDENTITY = SDK_CLI_PROFILE.systemInstruction;
+const DESKTOP_IDENTITY = CLAUDE_DESKTOP_PROFILE.systemInstruction;
 const PREAMBLE = "You are an interactive agent that helps users with software engineering tasks. " +
   "Workspace tools are provided by the oc MCP server. Use the available tool schemas and follow the user's instructions.";
 const BILLING = "x-anthropic-billing-header:";
@@ -139,7 +160,7 @@ export function rewriteCliBody(body: string, attribution: CliAttribution, attrib
   // Only the harness opening is removed and the environment preamble reworded. Repository
   // instructions, memories, skills, quoted text, and user references to OpenCode remain verbatim.
   const instructions = incoming
-    .filter((block: any) => !block.text.startsWith(BILLING) && block.text !== IDENTITY && block.text !== AGENT_IDENTITY)
+    .filter((block: any) => !block.text.startsWith(BILLING) && block.text !== IDENTITY && block.text !== AGENT_IDENTITY && block.text !== DESKTOP_IDENTITY)
     .map((block: any, index: number) => index === 0
       ? block.text.replace(/^You are an AI agent running in OpenCode, a coding agent harness\. ?/, "")
         .replace(/^You are OpenCode[^\n]*\n?/, "")
@@ -228,7 +249,7 @@ export function cliHeaders(
   const betas = [
     ...(!body.utility && !haiku ? ["claude-code-20250219"] : []),
     "oauth-2025-04-20", "interleaved-thinking-2025-05-14",
-    ...(body.utility || body.search ? ["redact-thinking-2026-02-12"] : []),
+    ...(body.utility || (body.search && profile.id !== "claude-desktop") ? ["redact-thinking-2026-02-12"] : []),
     "context-management-2025-06-27", "prompt-caching-scope-2026-01-05",
     // Haiku requests move the Claude Code beta behind prompt-caching-scope.
     ...(!body.utility && haiku ? ["claude-code-20250219"] : []),
@@ -240,7 +261,7 @@ export function cliHeaders(
     ...(body.effort ? ["effort-2025-11-24"] : []),
     ...(body.structured ? ["structured-outputs-2025-12-15"] : []),
     ...(!body.utility ? [
-      ...(profile.id === "cli" && compaction ? ["fallback-credit-2026-06-01"] : []),
+      ...(profile.id !== "sdk-cli" && compaction ? ["fallback-credit-2026-06-01"] : []),
       ...(!body.search ? ["thinking-binding-controls-2026-08-01"] : []),
       ...(body.thinking?.display === "updates" ? ["thinking-display-updates-2026-08-18"] : []),
       ...(!body.search && !compaction && !attribution.agentId ? ["extended-cache-ttl-2025-04-11"] : []),
@@ -276,22 +297,23 @@ export function cliHeaders(
     "Content-Type": "application/json",
     "User-Agent": profile.userAgent,
     "X-Claude-Code-Session-Id": attribution.sessionId,
-    "X-Stainless-Arch": "x64",
+    "X-Stainless-Arch": profile.arch,
     "X-Stainless-Lang": "js",
-    "X-Stainless-OS": "Linux",
+    "X-Stainless-OS": profile.os,
     "X-Stainless-Package-Version": "0.128.0",
     "X-Stainless-Retry-Count": String(retry),
     "X-Stainless-Runtime": "node",
     "X-Stainless-Runtime-Version": "v26.12.1",
-    "X-Stainless-Timeout": "600",
+    "X-Stainless-Timeout": profile.timeout,
     "anthropic-beta": betas.join(","),
+    ...profile.clientHeaders,
     "anthropic-dangerous-direct-browser-access": "true",
     "anthropic-version": "2023-06-01",
     "x-app": "cli",
     ...(attribution.contextCompacted ? {
       "x-cc-context-compacted": attribution.contextCompacted, "x-claude-code-context-compacted": attribution.contextCompacted,
     } : {}),
-    ...(attribution.compactionKind ? {
+    ...(attribution.compactionKind && profile.id !== "claude-desktop" ? {
       "x-cc-compaction-request": attribution.compactionKind, "x-claude-code-compaction": attribution.compactionKind,
     } : {}),
     // CC classes titles as summary extraction, subagents as blocking, and the rest (compaction, search, side questions) as main.
@@ -299,6 +321,7 @@ export function cliHeaders(
       : attribution.requestClass === "subagent" ? "blocking-subagent" : "main",
     ...(attribution.agentId ? { "x-claude-code-agent-id": attribution.agentId } : {}),
     ...(attribution.agentType && attribution.requestClass === "subagent" ? { "x-claude-code-agent-type": attribution.agentType } : {}),
+    ...(attribution.prevToolDurations ? { "x-claude-code-prev-tool-durations": attribution.prevToolDurations } : {}),
     ...(attribution.promptId ? { "x-claude-code-prompt-id": attribution.promptId } : {}),
     "x-claude-code-request-class": attribution.requestClass,
     "x-claude-code-sandy-plover": `[${toolsHeader.join(",")}]`,

@@ -10,20 +10,26 @@ When the active Anthropic connection is the Claude Pro/Max OAuth credential, the
 
 ### Profiles
 
-Both profiles follow Linux x64 Claude Code 2.1.332 with the Node v26.12.1 runtime header. The interactive CLI reference
-is the November 27 capture; `sdk-cli` applies these changes while retaining the identity and display differences
-established by the earlier SDK capture. A 2.1.332 SDK capture has not been verified.
+`cli` and `sdk-cli` follow Linux x64 Claude Code 2.1.332 with the Node v26.12.1 runtime header. The interactive CLI
+reference is the November 27 capture; `sdk-cli` applies these changes while retaining the identity and display
+differences established by the earlier SDK capture (a 2.1.332 SDK capture has not been verified). `claude-desktop`
+follows the November 30 Claude Desktop capture (`agent-sdk/0.3.331` on macOS arm64 with `desktop_app` client headers
+and a 900s Stainless timeout), pinned to `2.1.332`.
 
-| Wire behavior | `cli` | `sdk-cli` |
-| --- | --- | --- |
-| Main system identity | Official Claude Code CLI | Claude Agent SDK |
-| Billing entrypoint | `cli` | `sdk-cli` |
-| Turn origin | `human` / `task_notification` | `sdk` |
-| Thinking display | `updates` | `omitted` |
-| Fallback-credit beta | Compaction requests | Absent |
-| Thinking-display-updates beta | Present with updates | Absent |
+| Wire behavior | `cli` | `sdk-cli` | `claude-desktop` |
+| --- | --- | --- | --- |
+| Main system identity | Official Claude Code CLI | Claude Agent SDK | Official CLI within Agent SDK |
+| Billing entrypoint | `cli` | `sdk-cli` | `claude-desktop` |
+| Turn origin | `human` / `task_notification` | `sdk` | `human` / `task_notification` |
+| Thinking display | `updates` | `omitted` | `updates` |
+| Fallback-credit beta | Compaction requests | Absent | Compaction requests |
+| Thinking-display-updates beta | Present with updates | Absent | Present with updates |
+| Search `redact-thinking` beta | Present | Present | Absent |
+| Compaction request headers | Present | Present | Absent |
+| `X-Stainless-OS` / `Arch` / `Timeout` | `Linux` / `x64` / `600` | `Linux` / `x64` / `600` | `MacOS` / `arm64` / `900` |
+| `anthropic-client-platform` / `version` | Absent | Absent | `desktop_app` / `7.37095.0` |
 
-Device identity is derived from the plugin's install ID and the OAuth account. Neither profile reads
+Device identity is derived from the plugin's install ID and the OAuth account. No profile reads
 `~/.claude.json` or `CLAUDE_CONFIG_DIR`.
 
 ### Headers and betas
@@ -48,6 +54,9 @@ Device identity is derived from the plugin's install ID and the OAuth account. N
 - The provider's `max_tokens` is preserved. The plugin does not infer an output limit from a model name.
 - `x-claude-code-sandy-plover` reports tools used across the conversation and its subagents. The list is bounded to
   64 entries and 7,168 bytes, with an incomplete-history marker when truncated.
+- `x-claude-code-prev-tool-durations` reports elapsed milliseconds (`<wireToolName>=<ms>` joined by `;`) for tools
+  completed since the previous primary request in `tool_use` order. Compaction and auxiliary requests omit it without
+  draining the queue, and `prevToolDurations: false` disables it.
 - `x-claude-1p-request-class` follows the 2.1.332 client's mapping: `summary-extraction` for titles
   (`generate_session_title`), `blocking-subagent` for child agents, and `main` for everything else. Compaction, web
   search, and OpenCode's `generate` requests (`/btw`, cache warming, goal checks) correspond to CC's `compact`,
@@ -74,8 +83,9 @@ Device identity is derived from the plugin's install ID and the OAuth account. N
 
 - The `x-anthropic-billing-header` carries the request-chain fields `cc_prev_req` and `cc_prompt_id`, and the prompt
   ID is repeated in `x-claude-code-prompt-id`. Compactions carry only `cc_prev_req`; titles and searches carry
-  neither. Main requests also carry `cc_prompt_index` / `cc_turn_index`: every turn advances the turn index, and
-  task notifications do not count as prompts. Subagents carry no indexes.
+  neither. Main requests also carry `cc_prompt_index` / `cc_turn_index`: every turn advances the turn index, while
+  only `human` turns advance the prompt index (`task_notification` and `sdk` turns do not, so `sdk-cli` reports `0`).
+  Subagents carry no indexes.
 - `cch` uses Claude Code's serialized-byte algorithm (global byte-marker normalization, nested `model` values,
   `max_tokens`/fallback exclusions) and is patched over the `cch=00000` placeholder as five lowercase hex characters.
 - The version suffix uses the original user text from session context when available, before the provider merges
@@ -110,7 +120,7 @@ Device identity is derived from the plugin's install ID and the OAuth account. N
 
 ## Relay
 
-Both profiles send through a local relay to control upstream header order and casing. It starts on a random loopback
+All profiles send through a local relay to control upstream header order and casing. It starts on a random loopback
 port on first use and closes with the plugin. `Bun.serve` handles the local hop; ordered `node:https` requests handle
 the upstream hop. This removes headers injected after OpenCode's HTTP hooks, including `b3` and `traceparent`, and
 keeps streaming and cancellation. When `HTTPS_PROXY` is set, the relay tunnels upstream connections through it with

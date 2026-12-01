@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import net from "node:net";
 import { gzipSync } from "node:zlib";
-import { cliHeaders, patchCliCch, rewriteCliBody, type CliAttribution } from "./cli_wire.ts";
+import { CLAUDE_DESKTOP_PROFILE, cliHeaders, patchCliCch, rewriteCliBody, type CliAttribution } from "./cli_wire.ts";
 import { createCliRelay } from "./cli_transport.ts";
 import { OAUTH_CREDENTIAL, setupPlugin } from "./test_harness.ts";
 
@@ -159,6 +159,14 @@ test("relay controls actual header order/casing, drops late trace headers, and d
     expect(lines.slice(1).map((line) => line.split(":")[0])).toEqual([
       ...Object.keys(headers), "Connection", "Host", "Accept-Encoding", "Content-Length",
     ]);
+    const desktopHeaders = Object.keys(cliHeaders(new Headers({ authorization: "Bearer test" }),
+      { sessionId: "s", requestClass: "main", promptId: "p", prevToolDurations: "mcp__oc__shell=5" }, body, "request", 0, CLAUDE_DESKTOP_PROFILE));
+    expect(desktopHeaders.slice(desktopHeaders.indexOf("anthropic-beta"), desktopHeaders.indexOf("anthropic-dangerous-direct-browser-access") + 1)).toEqual([
+      "anthropic-beta", "anthropic-client-platform", "anthropic-client-version", "anthropic-dangerous-direct-browser-access",
+    ]);
+    expect(desktopHeaders.slice(desktopHeaders.indexOf("x-claude-1p-request-class"), desktopHeaders.indexOf("x-claude-code-prompt-id") + 1)).toEqual([
+      "x-claude-1p-request-class", "x-claude-code-prev-tool-durations", "x-claude-code-prompt-id",
+    ]);
     expect(capture.split("\r\n\r\n")[1]).toBe(body.json);
     expect((await fetch(request.url, { method: "POST" })).status).toBe(404);
   } finally {
@@ -208,22 +216,98 @@ async function fixture(options: Record<string, unknown> = { spoofingProfile: "cl
   return { plugin, prepare, send, reply(value: typeof reply) { reply = value; }, close() { plugin.cleanup?.(); upstream.stop(true); } };
 }
 
-test.each(["cli", "sdk-cli"] as const)("%s selects its captured identity", async (profile) => {
+test.each(["cli", "sdk-cli", "claude-desktop"] as const)("%s selects its captured identity", async (profile) => {
   // An omitted option selects sdk-cli.
   const f = await fixture(profile === "sdk-cli" ? {} : { spoofingProfile: profile });
   try {
     const first = await f.send();
-    expect(first.capture.headers.get("user-agent")).toEndWith(`(external, ${profile})`);
+    const expectedUa = profile === "claude-desktop"
+      ? "claude-cli/2.1.332 (external, claude-desktop, agent-sdk/0.3.331)"
+      : `claude-cli/2.1.332 (external, ${profile})`;
+    const expectedId = profile === "sdk-cli"
+      ? "You are a Claude agent, built on Anthropic's Claude Agent SDK."
+      : profile === "claude-desktop"
+        ? "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK."
+        : "You are Claude Code, Anthropic's official CLI for Claude.";
+    expect(first.capture.headers.get("user-agent")).toBe(expectedUa);
     expect(first.capture.body.system[0].text).toContain(`cc_entrypoint=${profile};`);
     expect(first.capture.body.system[0].text).toContain(`cc_turn_origin=${profile === "sdk-cli" ? "sdk" : "human"};`);
-    expect(first.capture.body.system[1].text).toBe(profile === "sdk-cli"
-      ? "You are a Claude agent, built on Anthropic's Claude Agent SDK."
-      : "You are Claude Code, Anthropic's official CLI for Claude.");
+    expect(first.capture.body.system[0].text).toContain(`cc_prompt_index=${profile === "sdk-cli" ? 0 : 1}; cc_turn_index=1;`);
+    expect(first.capture.body.system[1].text).toBe(expectedId);
     expect(first.capture.body.thinking).toEqual({ type: "adaptive", display: profile === "sdk-cli" ? "omitted" : "updates" });
-    expect(first.capture.headers.get("anthropic-beta")!.includes("thinking-display-updates-2026-08-18")).toBe(profile === "cli");
+    expect(first.capture.headers.get("anthropic-beta")!.includes("thinking-display-updates-2026-08-18")).toBe(profile !== "sdk-cli");
+    expect(first.capture.headers.get("x-stainless-os")).toBe(profile === "claude-desktop" ? "MacOS" : "Linux");
+    expect(first.capture.headers.get("x-stainless-arch")).toBe(profile === "claude-desktop" ? "arm64" : "x64");
+    expect(first.capture.headers.get("x-stainless-timeout")).toBe(profile === "claude-desktop" ? "900" : "600");
+    expect(first.capture.headers.get("anthropic-client-platform")).toBe(profile === "claude-desktop" ? "desktop_app" : null);
+    expect(first.capture.headers.get("anthropic-client-version")).toBe(profile === "claude-desktop" ? "7.37095.0" : null);
+
     const notification = await f.send(await f.prepare("ses_root", "primary", "msg_notify", true));
     expect(notification.capture.body.system[0].text).toContain(`cc_turn_origin=${profile === "sdk-cli" ? "sdk" : "task_notification"};`);
+    expect(notification.capture.body.system[0].text).toContain(`cc_prompt_index=${profile === "sdk-cli" ? 0 : 1}; cc_turn_index=2;`);
+
+    const search = rewriteCliBody(JSON.stringify({ ...BODY, thinking: undefined, tools: [{ type: "web_search_20250305", name: "web_search" }] }),
+      { sessionId: "s", requestClass: "auxiliary" }, true, profile === "claude-desktop" ? CLAUDE_DESKTOP_PROFILE : undefined);
+    const searchBetas = cliHeaders(new Headers({ authorization: "t" }), { sessionId: "s", requestClass: "auxiliary" },
+      search, "id", 0, profile === "claude-desktop" ? CLAUDE_DESKTOP_PROFILE : undefined)["anthropic-beta"]!;
+    expect(searchBetas.includes("redact-thinking-2026-02-12")).toBe(profile !== "claude-desktop");
+
+    if (profile === "claude-desktop") {
+      const compact = await f.send(await f.prepare("ses_root", "compaction"));
+      expect(compact.capture.headers.get("anthropic-beta")).toContain("fallback-credit-2026-06-01");
+      expect(compact.capture.headers.get("x-cc-compaction-request")).toBeNull();
+      expect(compact.capture.headers.get("x-claude-code-compaction")).toBeNull();
+    }
   } finally { f.close(); }
+});
+
+test("prev-tool-durations tracks order, repeats, errors, retries, and can be disabled", async () => {
+  const f = await fixture();
+  try {
+    f.plugin.state.sessions.ses_child = { parentID: "ses_root" };
+    expect((await f.send()).capture.headers.get("x-claude-code-prev-tool-durations")).toBeNull();
+    expect((await f.send(await f.prepare("ses_child"))).capture.headers.get("x-claude-code-prev-tool-durations")).toBeNull();
+
+    // Parallel tools finish out of order, yet report in execute.before order.
+    await f.plugin.hooks["tool.execute.before"]!({ sessionID: "ses_root", tool: "bash", id: "call_1" });
+    await f.plugin.hooks["tool.execute.before"]!({ sessionID: "ses_root", tool: "read", id: "call_2" });
+    await f.plugin.hooks["tool.execute.before"]!({ sessionID: "ses_root", tool: "bash", id: "call_3" });
+    await f.plugin.hooks["tool.execute.before"]!({ sessionID: "ses_child", tool: "grep", id: "call_child" });
+    await f.plugin.hooks["tool.execute.after"]!({ sessionID: "ses_root", tool: "read", id: "call_2", status: "completed", result: {} });
+    await f.plugin.hooks["tool.execute.after"]!({ sessionID: "ses_root", tool: "bash", id: "call_1", status: "completed", result: {} });
+    await f.plugin.hooks["tool.execute.after"]!({ sessionID: "ses_root", tool: "bash", id: "call_3", status: "error", error: new Error("boom") });
+    await f.plugin.hooks["tool.execute.after"]!({ sessionID: "ses_child", tool: "grep", id: "call_child", status: "completed", result: {} });
+
+    // Auxiliary and compaction calls omit the header and leave the queue intact.
+    expect((await f.send(await f.prepare("ses_root", "generate"))).capture.headers.get("x-claude-code-prev-tool-durations")).toBeNull();
+    expect((await f.send(await f.prepare("ses_root", "compaction"))).capture.headers.get("x-claude-code-prev-tool-durations")).toBeNull();
+
+    const retryTurn = await f.prepare("ses_root");
+    f.reply((i) => new Response(`data: {"type":"message_start","message":{"type":"message","id":"msg_${i}"}}\n\n`,
+      { headers: { "content-type": "text/event-stream", "request-id": `req_${i}` } }));
+    const firstTry = await f.send(retryTurn);
+    const durHeader = firstTry.capture.headers.get("x-claude-code-prev-tool-durations");
+    expect(durHeader).toMatch(/^mcp__oc__bash=\d+;mcp__oc__read=\d+;mcp__oc__bash=\d+$/);
+    f.reply(undefined);
+    expect((await f.send(retryTurn)).capture.headers.get("x-claude-code-prev-tool-durations")).toBe(durHeader);
+
+    // Child queue is independent and drained once on its own primary request.
+    expect((await f.send(await f.prepare("ses_child"))).capture.headers.get("x-claude-code-prev-tool-durations")).toMatch(/^mcp__oc__grep=\d+$/);
+    expect((await f.send(await f.prepare("ses_child"))).capture.headers.get("x-claude-code-prev-tool-durations")).toBeNull();
+
+    // A new user turn clears leftover pending tool durations from an interrupted turn.
+    await f.plugin.hooks["tool.execute.before"]!({ sessionID: "ses_root", tool: "bash", id: "call_aborted" });
+    await f.plugin.hooks["tool.execute.after"]!({ sessionID: "ses_root", tool: "bash", id: "call_aborted", status: "error", error: new Error("aborted") });
+    expect((await f.send(await f.prepare("ses_root", "primary", "msg_user2"))).capture.headers.get("x-claude-code-prev-tool-durations")).toBeNull();
+  } finally { f.close(); }
+
+  const disabled = await fixture({ spoofingProfile: "cli", prevToolDurations: false });
+  try {
+    await disabled.send();
+    await disabled.plugin.hooks["tool.execute.before"]!({ sessionID: "ses_root", tool: "bash", id: "call_1" });
+    await disabled.plugin.hooks["tool.execute.after"]!({ sessionID: "ses_root", tool: "bash", id: "call_1", status: "completed", result: {} });
+    expect((await disabled.send()).capture.headers.get("x-claude-code-prev-tool-durations")).toBeNull();
+  } finally { disabled.close(); }
 });
 
 test("parent, child, and auxiliary requests keep separate chains and share tool history", async () => {
