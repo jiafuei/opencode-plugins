@@ -1,44 +1,35 @@
 # Workflows design
 
-How runs execute, recover, and are stored. For installation and usage, see the [README](README.md); for writing specs,
-see [AUTHORING.md](AUTHORING.md).
+Architecture and structural enforcement model for `@jiafuei/opencode-workflows`. For installation and usage, see [README.md](README.md).
 
-## Workers and coordinators
+## Structural enforcement in the plugin
 
-Each worker runs in its own top-level session titled `Workflow: <label>` and tagged with
-`workflowRunID`/`workflowWorkerID` metadata. Workers inherit the originating session's deny and
-`external_directory` rules and cannot start workflows; worker tools still use normal permission prompts.
+Rather than relying on model compliance with prose instructions, `WorkflowStore` (`workflow_store.ts`) enforces invariants transactionally in `bun:sqlite` (`BEGIN IMMEDIATE` transactions) and translates violations into structured `Tool.Error` responses carrying `code`, `allowedActions`, and a corrective `hint`:
 
-A worker with a `schema` runs its turn with OpenCode structured output, which ends the turn with a result matching the
-schema; a worker that ends its turn without producing it is retried like any other failed turn. Worker schemas are not
-revalidated locally. Workers without a schema return their final text.
+- **Swarm mode (`swarm`)**: No stage cursors or gates. Workers run in a bounded pool up to `min(requestedConcurrency, pluginMaxConcurrency)` (`1`–`16`). Once all workers reach terminal states, the run settles to `completed`, `failed`, or `stopped`.
+- **Teamwork mode (`start`)**: Ordered stages (`[plan, implement, verify, review]` by default, or custom `stages`) with explicit gates:
+  - `dispatch`, `verify`, and `advance` only accept the active stage (`STAGE_MISMATCH` otherwise).
+  - `advance` checks that no workers in the active stage are `pending`, `running`, or `failed`, that `completedWorkers >= minCompletedWorkers`, that `requireVerification` has a fresh passing `verify` record, and that `requireSummary` has a non-empty `summary` (`GATE_BLOCKED` otherwise).
+  - Re-dispatching workers into a stage marks prior verifications in that stage `stale = 1` so verification must be re-run before advancing.
+  - `advance` on the final stage rejects with `FINAL_STAGE` (directing `workflows.complete`); `complete` before the final stage rejects with `PREMATURE_COMPLETE`.
 
-Checkpoint coordinators and the final handoff are single model calls without tools whose JSON replies are decoded
-against a fixed schema. Worker outputs and failure details reach them intact, without truncation or an input-size cap.
+## Worker execution and steering
 
-Template references (`{{workers.<id>.output.<path>}}`) are checked for dependency order before execution; field paths
-are resolved against actual outputs at runtime.
+`WorkflowRunner` (`workflow_runner.ts`) schedules pending workers in a per-run concurrency pool:
 
-## Recovery and leases
+- Each worker runs in its own session (`Workflow: <title>`) with metadata `{ workflowRunID, workflowWorkerID, workflowStageID? }`.
+- Worker sessions inherit the parent session's `external_directory` and `deny` permission rules plus `{ action: "workflows", resource: "*", effect: "deny" }` to prevent recursive workflow spawning.
+- Workers inherit the parent session's model (`worker.model ?? run.parentModel`) unless overridden.
+- Steering (`action: "steer"`) records the instruction in SQLite, sends a live `delivery: "steer"` prompt to the active worker session when running, and delivers any remaining queued steering items as follow-up turns before completion.
+- Transient provider/runtime failures use `retryDecision` (`RETRY_DELAYS_MS = [5s, 10s, 20s, 30s, 40s]`) with `abortableSleep`, while untyped `UnknownError` replies fail immediately.
 
-Crashes interrupt active work and keep worker sessions, which resume with their persisted session and message IDs. A
-project lease uses SQLite fencing, a 5-second heartbeat, and a 15-second stale threshold, so only one active or paused
-run schedules across OpenCode processes and directories of the same project. Controls are applied by the server the
-TUI is connected to; a run owned by another process is rejected rather than forwarded.
+## Startup recovery and lifecycle
 
-Deleting an originating session aborts its unfinished workflows without a handoff, releases their lease, and lets a
-queued run start.
+- `store.recoverInterruptedRuns()` runs during plugin setup without blocking on agent or model catalog endpoints.
+- Active `swarm` runs interrupted by a restart transition pending/running workers and the run to `stopped`.
+- Active `teamwork` runs mark interrupted pending/running workers `failed` and pause the run so an operator or agent can inspect, skip (`skip_worker`), or dispatch replacements.
+- `session.deleted` events stop non-terminal runs belonging to the deleted parent session and interrupt their active child sessions.
 
-## Retention
+## Server and TUI RPC
 
-Maintenance runs at server startup and after a run finishes. Completed, rejected, failed, and aborted runs are pruned
-when their first terminal transition is at least `retention_days` old **or** they fall outside the newest
-`retention_runs` terminal runs. Pending, queued, running, paused, blocked, repair-required, interrupted, and
-stopped-resumable runs are never pruned automatically. A per-run maintenance claim is transactionally exclusive with
-that run's execution lease.
-
-## Server and TUI
-
-The server owns all run state and exposes it to the TUI over a plugin RPC (`list`, `control`) plus `updated`/`removed`
-events. State contains original and normalized plans, prompts, outputs, revisions, attempts, steering, event journals,
-worker session IDs, telemetry, and lease metadata.
+`WorkflowsRpc` (`workflows_rpc.ts`) exposes `snapshot`, `getRun`, `control`, and `discard` methods plus `updated` and `removed` events. The TUI plugin (`tui.tsx`) waits for server activation via `ctx.client.plugin.list` and `plugin.updated` before fetching the initial snapshot, subscribes to location-scoped updates, and exposes valid controls and read-only worker transcripts.

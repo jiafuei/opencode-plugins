@@ -18,7 +18,7 @@ Standalone plugins for [OpenCode](https://opencode.ai), maintained as independen
 - [PTY](plugins/pty/README.md): session-private interactive terminals for REPLs, installers, debuggers, and terminal applications. Not published; load it from a local checkout.
 - [Sleep](plugins/sleep/README.md): cancellable waits in milliseconds through Code Mode.
 - [Tool result cache](plugins/tool-result-cache/README.md): opt-in, five-minute tool result caching within each session.
-- [Workflows](plugins/workflows/README.md): declarative child-agent workflows with steering and a native TUI inspector.
+- [Workflows](plugins/workflows/README.md): Code Mode `/swarm` and `/teamwork` workflows with plugin-enforced stage gates, SQLite persistence, and a `/workflows` TUI inspector.
 
 ## Skills
 
