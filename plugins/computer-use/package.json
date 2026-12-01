@@ -17,14 +17,14 @@
     "computer-use"
   ],
   "engines": {
-    "opencode": ">=2.2.7"
+    "opencode": ">=2.4.3"
   },
   "peerDependencies": {
-    "@opencode/plugin": ">=2.2.7",
+    "@opencode/plugin": ">=2.4.3",
     "effect": "^4.0.1"
   },
   "devDependencies": {
-    "@opencode/plugin": ">=2.2.7",
-    "effect": "^4.0.6"
+    "@opencode/plugin": ">=2.4.3",
+    "effect": "^4.1.0"
   }
 }

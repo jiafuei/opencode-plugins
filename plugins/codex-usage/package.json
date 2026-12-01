@@ -21,22 +21,22 @@
     "codex"
   ],
   "engines": {
-    "opencode": ">=2.2.7"
+    "opencode": ">=2.4.3"
   },
   "publishConfig": {
     "access": "public"
   },
   "peerDependencies": {
-    "@opencode/plugin": ">=2.2.7",
+    "@opencode/plugin": ">=2.4.3",
     "effect": "^4.0.1",
     "@opentui/core": ">=0.8.4",
     "@opentui/solid": ">=0.8.4",
     "solid-js": "^1.9"
   },
   "devDependencies": {
-    "@opencode/plugin": ">=2.2.7",
-    "effect": "^4.0.6",
-    "@opencode/theme": ">=2.2.7",
+    "@opencode/plugin": ">=2.4.3",
+    "effect": "^4.1.0",
+    "@opencode/theme": ">=2.4.3",
     "@opentui/core": ">=0.8.4",
     "@opentui/solid": ">=0.8.4",
     "solid-js": "1.9.15"

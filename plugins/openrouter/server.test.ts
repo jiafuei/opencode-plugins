@@ -23,11 +23,11 @@ async function instance(storage: Map<string, unknown>, directory = "/work/app", 
     models = structuredClone(source);
     transform({
       list: () => models,
-      update: (_providerID, modelID, update) => {
+      update: (_providerID: string, modelID: string, update: (model: any) => void) => {
         const model = models.find((model) => model.id === modelID)!;
         update(model);
       },
-    } as ModelEditor);
+    } as unknown as ModelEditor);
   };
   const sessions: Record<string, unknown> = {
     main: { id: "main", location: { directory: "/work/app" } },
@@ -178,7 +178,7 @@ test("global model exclusions keep catalog entries visible, block session reques
       ],
     });
     for (const location of [app, other]) {
-      expect(location.models().map((model) => ({ id: model.id, name: model.name }))).toEqual([
+      expect(location.models().map((model) => ({ id: String(model.id), name: model.name }))).toEqual([
         { id: "vendor/model", name: "Model (disabled - DO NOT USE)" },
       ]);
       for (const kind of ["primary", "title", "compaction", "generate"]) {

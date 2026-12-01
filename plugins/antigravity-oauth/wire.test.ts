@@ -922,7 +922,7 @@ describe("provider model registration", () => {
     ] as any);
     const hydrogen = models["gemini-4-hydrogen"]!;
     expect(hydrogen.headers).toEqual({ [WIRE_MODEL_HEADER]: "gemini-4-hydrogen-xhigh" });
-    expect(hydrogen.variants.map((variant) => variant.id)).toEqual(["low", "medium", "high", "xhigh"]);
+    expect(hydrogen.variants.map((variant) => String(variant.id))).toEqual(["low", "medium", "high", "xhigh"]);
     expect(hydrogen.limit.output).toBe(262144);
     const disabled = providerModels({ carbon: { ...SNAPSHOT_CATALOG["gemini-4-carbon-high"]!, displayName: "Gemini 4 Carbon", disabled: true } });
     expect(disabled[0]!.enabled).toBe(false);

@@ -7,7 +7,7 @@ export const available = binaryPath !== undefined;
 
 const Registration = Schema.Struct({
   instance_id: Schema.String,
-  protocol: Schema.Literal(8),
+  protocol: Schema.Literal(9),
   socket: Schema.String,
   token: Schema.String,
 });

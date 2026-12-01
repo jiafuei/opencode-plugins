@@ -1,5 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import type { Tool } from "@opencode/plugin";
+import type * as Tool from "@opencode/plugin/promise/tool";
 import plugin from "./server.ts";
 
 const cleanups: (() => void)[] = [];

@@ -10,9 +10,9 @@
   },
   "files": ["server.ts", "tui.ts", "rpc.ts", "README.md"],
   "keywords": ["opencode", "opencode-plugin", "cache"],
-  "engines": { "opencode": ">=2.2.7" },
+  "engines": { "opencode": ">=2.4.3" },
   "publishConfig": { "access": "public" },
   "dependencies": { "zod": "4.1.8" },
-  "peerDependencies": { "@opencode/plugin": ">=2.2.7" },
-  "devDependencies": { "@opencode/plugin": ">=2.2.7" }
+  "peerDependencies": { "@opencode/plugin": ">=2.4.3" },
+  "devDependencies": { "@opencode/plugin": ">=2.4.3" }
 }

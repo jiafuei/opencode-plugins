@@ -1,4 +1,5 @@
-import { Plugin, type Tool } from "@opencode/plugin";
+import { Plugin } from "@opencode/plugin";
+import type * as Tool from "@opencode/plugin/promise/tool";
 import { ToolResultCacheRpc } from "./rpc.ts";
 
 const TTL = 5 * 60 * 1000;

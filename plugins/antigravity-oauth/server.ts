@@ -348,7 +348,7 @@ export default Plugin.define({
         if (!event.model.id.startsWith("gemini-") || !event.messages.some((message) => message.role === "assistant")) return;
         const originals = new Map((await ctx.session.context({ sessionID: event.sessionID })).map((message) => [message.id, message]));
         event.messages = event.messages.map((message) => {
-          if (message.role !== "assistant") return message;
+          if (message.role !== "assistant" || !message.id) return message;
           const original = originals.get(message.id);
           // Incomplete/failed responses keep core's replay restrictions.
           if (original?.type !== "assistant" || original.error || original.finish === undefined ||
@@ -356,6 +356,7 @@ export default Plugin.define({
           return {
             ...message,
             content: message.content.map((part) => {
+              if (part.type !== "text" && part.type !== "reasoning" && part.type !== "tool-call") return part;
               const source = original.content.find((item) =>
                 part.type === "tool-call"
                   ? item.type === "tool" && item.id === part.id
