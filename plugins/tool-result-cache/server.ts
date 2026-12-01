@@ -2,15 +2,21 @@ import { Plugin } from "@opencode/plugin";
 import type * as Tool from "@opencode/plugin/promise/tool";
 import { ToolResultCacheRpc } from "./rpc.ts";
 
-const TTL = 5 * 60 * 1000;
+type AllowEntry = string | { tool: string; ttl_ms?: number };
 
 export default Plugin.define({
   id: "tool-result-cache",
   async setup(ctx) {
-    const allow = ((ctx.options.allow as string[] | undefined) ?? []).map((pattern) =>
-      new RegExp(`^${pattern.replaceAll("\\", "/")
-        .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-        .replaceAll("*", ".*").replaceAll("?", ".")}$`, process.platform === "win32" ? "si" : "s"));
+    const ttl = (ctx.options.ttl_ms as number | undefined) ?? 5 * 60 * 1000;
+    const allow = ((ctx.options.allow as AllowEntry[] | undefined) ?? []).map((entry) => {
+      const { tool, ttl_ms } = typeof entry === "string" ? { tool: entry, ttl_ms: undefined } : entry;
+      return {
+        pattern: new RegExp(`^${tool.replaceAll("\\", "/")
+          .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+          .replaceAll("*", ".*").replaceAll("?", ".")}$`, process.platform === "win32" ? "si" : "s"),
+        ttl: ttl_ms ?? ttl,
+      };
+    });
     type Permission = Pick<Parameters<typeof ctx.permission.assert>[0], "action" | "resources" | "metadata">;
     type Entry = { result: Tool.Result; expires: number; permissions: Permission[] };
     type Call = { cacheable: boolean; permissions: Permission[] };
@@ -31,7 +37,9 @@ export default Plugin.define({
       for (const tool of editor.list()) {
         const name = tool.name.replace(/[^a-zA-Z0-9_-]/g, "_");
         const path = tool.options?.namespace ? `${tool.options.namespace}.${name}` : name;
-        if (!allow.some((pattern) => pattern.test(tool.id) || pattern.test(path))) continue;
+        // Later entries override earlier ones.
+        const match = allow.findLast(({ pattern }) => pattern.test(tool.id) || pattern.test(path));
+        if (!match) continue;
         editor.update(tool.id, (draft) => {
           const execute = draft.execute;
           draft.execute = async (input, context) => {
@@ -70,7 +78,7 @@ export default Plugin.define({
               if (call.cacheable && !context.signal.aborted) {
                 entries.set(key, {
                   result: structuredClone(result),
-                  expires: Date.now() + TTL,
+                  expires: Date.now() + match.ttl,
                   permissions: call.permissions,
                 });
               }

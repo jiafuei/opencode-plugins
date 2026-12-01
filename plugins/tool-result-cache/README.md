@@ -1,6 +1,6 @@
 # Tool result cache
 
-Cache explicitly allowed tool results for five minutes within each session and agent. Works with MCP tools and individual calls inside Code Mode.
+Cache explicitly allowed tool results within each session and agent for a configurable time (five minutes by default). Works with MCP tools and individual calls inside Code Mode.
 
 ## Configure
 
@@ -12,7 +12,12 @@ Add this plugin last in your `plugins` array so it can wrap tools registered by 
     {
       "package": "/path/to/opencode-plugins/plugins/tool-result-cache",
       "options": {
-        "allow": ["opencode.models", "docs.search*", "github.get_issue"]
+        "ttl_ms": 300000,
+        "allow": [
+          "opencode.models",
+          "docs.search*",
+          { "tool": "github.get_issue", "ttl_ms": 1800000 }
+        ]
       }
     }
   ]
@@ -21,12 +26,14 @@ Add this plugin last in your `plugins` array so it can wrap tools registered by 
 
 `allow` defaults to `[]`, so nothing is cached until you select tools. Patterns accept `*` for any characters and `?` for one character, like OpenCode permissions. Match either the effective tool ID (`github_get_issue`) or its Code Mode path (`github.get_issue`). There is no exclusion list or automatic read-tool detection.
 
-Select tools whose results can be reused for five minutes. Allowed tools are cached whether called directly or through Code Mode.
+An `allow` entry is either a pattern string or `{ "tool": "<pattern>", "ttl_ms": <number> }`. `ttl_ms` at the top level sets the expiry for entries without their own and defaults to `300000` (five minutes). When several entries match a tool, the last matching entry decides its expiry, so put broad patterns first and specific overrides after them.
+
+Select tools whose results can be reused for their expiry. Allowed tools are cached whether called directly or through Code Mode.
 
 ## Behavior
 
 - Cache keys include the tool, arguments, session, and agent. Object key order does not matter.
-- Results expire five minutes after successful completion. Cache hits do not extend the expiry.
+- Results expire `ttl_ms` after successful completion. Cache hits do not extend the expiry.
 - Errors, interrupted calls, and calls requiring permission approval are not cached. Cache hits repeat the original permission checks against current rules.
 - Simultaneous cache misses execute independently.
 - Overlapping Code Mode calls with permission checks are not cached because OpenCode gives them the same call ID.

@@ -8,7 +8,7 @@ afterEach(() => {
   mock.restore();
 });
 
-async function setup(allow: string[] = [], name = "search") {
+async function setup(allow: unknown[] = [], name = "search", ttl_ms?: number) {
   type Evaluation = {
     source: { id: string };
     action: string;
@@ -35,7 +35,7 @@ async function setup(allow: string[] = [], name = "search") {
     },
   };
   const cleanup = await plugin.setup({
-    options: { allow },
+    options: { allow, ttl_ms },
     permission: {
       hook: async (_name: string, hook: typeof evaluate) => { evaluate = hook; },
       assert: permission,
@@ -87,6 +87,20 @@ test("allow patterns, argument normalization, session isolation, TTL, and manual
   expect(await cache.clear({ sessionID: "session-a" })).toEqual({ cleared: 1 });
   await cache.call({ query: "api", page: 1 });
   expect(cache.backend).toHaveBeenCalledTimes(5);
+});
+
+test("global and per-entry TTLs, with later allow entries overriding earlier ones", async () => {
+  let now = 1000;
+  spyOn(Date, "now").mockImplementation(() => now);
+  const global = await setup(["docs_search"], "search", 10_000);
+  const overridden = await setup(["docs.*", { tool: "docs_search", ttl_ms: 60_000 }], "search", 10_000);
+  const shadowed = await setup([{ tool: "docs_search", ttl_ms: 60_000 }, "docs.*"], "search", 10_000);
+  for (const cache of [global, overridden, shadowed]) await cache.call();
+  now += 10_000;
+  for (const cache of [global, overridden, shadowed]) await cache.call();
+  expect(global.backend).toHaveBeenCalledTimes(2);
+  expect(overridden.backend).toHaveBeenCalledTimes(1);
+  expect(shadowed.backend).toHaveBeenCalledTimes(2);
 });
 
 test("errors and approvals are not cached; hits respect changed permissions", async () => {
