@@ -23,6 +23,7 @@ interface MockSessionRecord {
   agent?: string;
   model?: { id: string; providerID: string; variant?: string };
   metadata?: Record<string, unknown>;
+  archived?: boolean;
   permissions?: Array<{ action: string; resource: string; effect: "allow" | "deny" | "ask" }>;
   tokens?: { input: number; output: number; reasoning: number; cache: { read: number; write: number } };
   prompts: Array<{ id?: string | null; text: string; delivery?: string | null }>;
@@ -156,6 +157,11 @@ function createHarness(options?: {
         const rec = sessions.get(sessionID);
         if (!rec) throw new Error(`Session '${sessionID}' not found`);
         return rec;
+      },
+      update: async ({ sessionID, archived }: { sessionID: string; archived: boolean }) => {
+        const rec = sessions.get(sessionID);
+        if (!rec) throw new Error(`Session '${sessionID}' not found`);
+        rec.archived = archived;
       },
       prompt: async (input: any) => {
         let rec = sessions.get(input.sessionID);
@@ -360,7 +366,10 @@ describe("workflows server plugin", () => {
     });
     expect(asyncSwarm.status).toBe("running");
     expect((await h.callTool("wait", { runID: asyncSwarm.runID, workerIDs: ["fast"] })).workers[0].status).toBe("completed");
-    expect((await h.callTool("wait", { runID: asyncSwarm.runID, workerIDs: ["slow"], timeoutMs: 20 })).workers[0].status).toBe("running");
+    const slowWorker = (await h.callTool("wait", { runID: asyncSwarm.runID, workerIDs: ["slow"], timeoutMs: 20 })).workers[0];
+    expect(slowWorker.status).toBe("running");
+    expect(h.sessions.get(slowWorker.sessionID)!.archived).toBe(true);
+    expect(h.sessions.get("ses-parent")!.archived).toBeUndefined();
 
     gate.resolve();
     expect((await h.callTool("wait", { runID: asyncSwarm.runID })).status).toBe("completed");
@@ -518,6 +527,7 @@ describe("workflows server plugin", () => {
       session: {
         get: async () => ({ tokens: { input: 10, output: 5, reasoning: 0, cache: { read: 0, write: 0 } } }),
         create: async () => ({}),
+        update: async () => {},
         prompt: async () => ({}),
         wait: async () => {
           attempts++;
@@ -543,6 +553,7 @@ describe("workflows server plugin", () => {
       session: {
         get: async () => ({}),
         create: async () => ({}),
+        update: async () => {},
         prompt: async () => ({}),
         wait: async ({ sessionID }: { sessionID: string }) => {
           if (sessionID) await crashGate.promise;
@@ -569,6 +580,7 @@ describe("workflows server plugin", () => {
       session: {
         get: async () => ({}),
         create: async () => ({}),
+        update: async () => {},
         prompt: async () => ({}),
         wait: async () => {
           raceStarted.resolve();

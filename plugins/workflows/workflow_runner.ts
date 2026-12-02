@@ -424,6 +424,7 @@ export class WorkflowRunner {
             },
             { signal: state.controller.signal },
           );
+          await this.session.update({ sessionID, archived: true });
           sessionCreated = true;
         }
 
