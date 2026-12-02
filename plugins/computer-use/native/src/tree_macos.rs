@@ -6,7 +6,7 @@ use accessibility_sys::{
     kAXRoleAttribute, kAXSelectedAttribute, kAXSizeAttribute, kAXSubroleAttribute, kAXTitleAttribute,
     kAXValueAttribute, kAXValueTypeCGPoint, kAXValueTypeCGSize, kAXWindowsAttribute, AXUIElementCopyAttributeValue,
     AXUIElementCreateApplication, AXUIElementPerformAction, AXUIElementRef, AXUIElementSetAttributeValue,
-    AXValueGetValue, AXValueRef, AXValueType,
+    AXUIElementCopyElementAtPosition, AXUIElementCreateSystemWide, AXValueGetValue, AXValueRef, AXValueType,
 };
 use core_foundation::array::CFArray;
 use core_foundation::base::{CFType, CFTypeRef, TCFType};
@@ -54,6 +54,29 @@ impl Backend {
     /// Current `[x, y, width, height]` in points (the input space on macOS).
     pub fn bounds(&self, element: &Element) -> Result<[f64; 4], Box<dyn Error>> {
         Ok(rect(element).ok_or("element has no position")?)
+    }
+
+    pub fn same(&self, a: &Element, b: &Element) -> bool {
+        a == b
+    }
+
+    pub fn hits(&self, target: &Element, x: i32, y: i32) -> Result<bool, Box<dyn Error>> {
+        let system = unsafe { CFType::wrap_under_create_rule(AXUIElementCreateSystemWide() as CFTypeRef) };
+        let mut hit = std::ptr::null_mut();
+        let error = unsafe {
+            AXUIElementCopyElementAtPosition(system.as_CFTypeRef() as AXUIElementRef, x as f32, y as f32, &mut hit)
+        };
+        if error != kAXErrorSuccess {
+            return Ok(false);
+        }
+        let mut current = Some(unsafe { CFType::wrap_under_create_rule(hit as CFTypeRef) });
+        while let Some(element) = current {
+            if self.same(&element, target) {
+                return Ok(true);
+            }
+            current = attribute(&element, kAXParentAttribute);
+        }
+        Ok(false)
     }
 
     /// Full text: the string AXValue, AXTitle and AXDescription. An element without a role no longer exists.

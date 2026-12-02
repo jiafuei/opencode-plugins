@@ -30,11 +30,23 @@ return await tools.computer.screenshot({})
 | `computer.type` | `text`, `element?`, `window?` — Unicode, layout-independent; focuses `element` / raises `window` first |
 | `computer.focus` | `title` — bring a window to the front (exact title, else substring) |
 | `computer.key` | `keys` chord like `"ctrl+s"`, `"super"`, `"Return"` (case-insensitive, xdotool-style names), `repeat?`, `window?` |
-| `computer.wait` | `seconds` |
+| `computer.wait` | `find`, `window?`, `timeoutMs?` → `{ element }`; or `seconds` → focus receipt |
 
 Actions return a short text receipt with the frontmost window and keyboard focus. Only `screenshot` and `zoom`
 return images. If the app is still loading or animating, call `wait` before observing or acting on the new UI.
 Coordinates are pixels in the latest full screenshot; the plugin handles display scaling.
+
+After a transition, wait for the next control instead of reusing its old coordinates:
+
+```js
+const save = await tools.computer.wait({ window: "Export", find: "Save", timeoutMs: 3000 })
+await tools.computer.click({ element: save.element })
+```
+
+`find` matches an exact accessible name, ignoring case. The helper samples locally until the same enabled control
+has unchanged bounds and its center hits the control or a child. Multiple reachable matches are an error. On a
+timeout, inspect a fresh tree or screenshot: the control may be clipped, covered, or unavailable to accessibility
+hit testing. A successful wait or new tree replaces the previous element IDs. A fixed delay keeps them.
 
 To activate a control in a background window, read `computer.tree({ window: "App title" })`, then call
 `computer.click({ element: 42, invoke: true })` with its element ID. This uses Windows UI Automation's InvokePattern

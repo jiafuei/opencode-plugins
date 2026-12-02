@@ -3,7 +3,7 @@ use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Se
 use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, DynamicImage, RgbaImage};
 use serde::Deserialize;
 use std::io::{BufRead, Write};
-use std::{error::Error, thread, time::Duration};
+use std::{error::Error, thread, time::{Duration, Instant}};
 use xcap::Monitor;
 
 mod overlay;
@@ -96,6 +96,11 @@ enum Action {
     Wait {
         seconds: f64,
     },
+    WaitFor {
+        find: String,
+        window: Option<String>,
+        timeout_ms: u64,
+    },
     /// Hide the overlay: OpenCode's session stopped using the computer. The next action shows it again.
     Hide,
     /// Full text of a tree element, paged by character offset. Keeps the current tree and its IDs.
@@ -142,8 +147,10 @@ struct State {
     display: Display,
     /// Accessibility backend: trees, element text, and the focused element after typing.
     backend: platform::Backend,
-    /// Elements of the latest tree (ID = index + 1). Actions keep them; only the next tree replaces them.
+    /// IDs increase across tree and wait observations so an old ID never addresses a different control.
+    first_id: usize,
     tree: Vec<platform::Element>,
+    from_wait: bool,
     /// The window a tree was read from by title; raised before actions on its elements.
     tree_window: Option<xcap::Window>,
     /// Glowing border and banner that tell the user OpenCode is driving the computer, and what it is doing.
@@ -180,7 +187,7 @@ fn to_input(display: &Display, [x, y]: [f64; 2]) -> (i32, i32) {
 }
 
 fn lookup(state: &State, id: usize) -> Result<&platform::Element, Box<dyn Error>> {
-    Ok(state.tree.get(id.wrapping_sub(1)).ok_or(format!("unknown element {id}; call computer.tree for current IDs"))?)
+    Ok(state.tree.get(id.wrapping_sub(state.first_id)).ok_or(format!("unknown or stale element {id}; call computer.tree for current IDs"))?)
 }
 
 /// An element to act on. When its tree was read from a window by title, that window is raised first.
@@ -201,7 +208,11 @@ fn target(state: &mut State, element_id: Option<usize>, x: Option<f64>, y: Optio
                 .backend
                 .bounds(&element)
                 .map_err(|_| format!("element {id} is no longer available; call computer.tree for current IDs"))?;
-            return Ok(((x + w / 2.0).round() as i32, (y + h / 2.0).round() as i32));
+            let center = ((x + w / 2.0).round() as i32, (y + h / 2.0).round() as i32);
+            if state.from_wait && !state.backend.hits(&element, center.0, center.1)? {
+                return Err(format!("element {id} no longer receives input at its center; wait for the target again").into());
+            }
+            return Ok(center);
         }
         (None, Some(x), Some(y)) => (x, y),
         _ => return Err("pass an element ID, or both x and y".into()),
@@ -211,7 +222,7 @@ fn target(state: &mut State, element_id: Option<usize>, x: Option<f64>, y: Optio
 
 /// Top-level window by title: case-insensitive, an exact title first, else the first title containing it. No match lists
 /// the open windows.
-fn find_window(title: &str) -> Result<xcap::Window, Box<dyn Error>> {
+fn window_by_title(title: &str) -> Result<Result<xcap::Window, String>, Box<dyn Error>> {
     let mut windows: Vec<(xcap::Window, String)> = xcap::Window::all()?
         .into_iter()
         .map(|window| {
@@ -227,9 +238,55 @@ fn find_window(title: &str) -> Result<xcap::Window, Box<dyn Error>> {
         .or_else(|| windows.iter().position(|(_, title)| !wanted.is_empty() && title.to_lowercase().contains(&wanted)));
     let Some(index) = index else {
         let titles: Vec<String> = windows.iter().take(20).map(|(_, title)| format!("- {title}")).collect();
-        return Err(format!("no window title matches \"{title}\". Open windows:\n{}", titles.join("\n")).into());
+        return Ok(Err(format!("no window title matches \"{title}\". Open windows:\n{}", titles.join("\n"))));
     };
-    Ok(windows.swap_remove(index).0)
+    Ok(Ok(windows.swap_remove(index).0))
+}
+
+fn find_window(title: &str) -> Result<xcap::Window, Box<dyn Error>> {
+    Ok(window_by_title(title)??)
+}
+
+fn wait_for(state: &mut State, find: &str, title: Option<&str>, timeout_ms: u64) -> Result<serde_json::Value, Box<dyn Error>> {
+    let start = Instant::now();
+    let timeout = Duration::from_millis(timeout_ms);
+    let name = find.to_lowercase();
+    let mut previous: Option<(platform::Element, [f64; 4])> = None;
+    loop {
+        let window = title.map(window_by_title).transpose()?.and_then(Result::ok);
+        let mut current = None;
+        if title.is_none() || window.is_some() {
+            let roots = state.backend.snapshot(window.as_ref())?;
+            let mut matches = Vec::new();
+            for root in &roots {
+                root.named_targets(&name, &mut matches);
+            }
+            for node in matches {
+                let [x, y, w, h] = node.rect;
+                if state.backend.hits(&node.element, (x + w / 2.0).round() as i32, (y + h / 2.0).round() as i32)? {
+                    if current.is_some() {
+                        return Err(format!("Multiple visible controls named \"{find}\"; inspect computer.tree to select one.").into());
+                    }
+                    current = Some((node.element.clone(), node.rect));
+                }
+            }
+        }
+        let remaining = timeout.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return Err(format!("Timed out after {timeout_ms} ms waiting for a visible, stable control named \"{find}\".").into());
+        }
+        if let (Some((old, before)), Some((target, now))) = (&previous, &current) {
+            if before == now && state.backend.same(old, target) {
+                state.first_id += state.tree.len();
+                state.tree = vec![target.clone()];
+                state.from_wait = true;
+                state.tree_window = window;
+                return Ok(serde_json::json!({ "element": state.first_id }));
+            }
+        }
+        previous = current;
+        thread::sleep(remaining.min(Duration::from_millis(80)));
+    }
 }
 
 /// Bring the window to the front; the backend errors when the OS refuses. On macOS this always raises: even a window of
@@ -347,7 +404,7 @@ fn describe(action: &Action) -> String {
         Action::Key { keys, window: Some(title), .. } => format!("Pressing {keys} in {title}"),
         Action::Key { keys, .. } => format!("Pressing {keys}"),
         Action::Focus { title } => format!("Switching to {title}"),
-        Action::Wait { .. } => "Waiting".to_string(),
+        Action::Wait { .. } | Action::WaitFor { .. } => "Waiting".to_string(),
     };
     format!("OpenCode is using your computer · {doing}")
 }
@@ -371,8 +428,11 @@ fn act(state: &mut State, action: Action) -> Result<serde_json::Value, Box<dyn E
                 ),
                 None => "Foreground window".to_string(),
             };
-            let (text, elements) = tree::render(&state.backend.snapshot(window.as_ref())?, &header, &state.display, find.as_deref());
+            let roots = state.backend.snapshot(window.as_ref())?;
+            state.first_id += state.tree.len();
+            let (text, elements) = tree::render(&roots, &header, &state.display, find.as_deref(), state.first_id);
             state.tree = elements;
+            state.from_wait = false;
             state.tree_window = window;
             return Ok(serde_json::json!({ "tree": text }));
         }
@@ -480,6 +540,7 @@ fn act(state: &mut State, action: Action) -> Result<serde_json::Value, Box<dyn E
             }
         }
         Action::Wait { seconds } => thread::sleep(Duration::from_secs_f64(seconds)),
+        Action::WaitFor { find, window, timeout_ms } => return wait_for(state, &find, window.as_deref(), timeout_ms),
     }
     Ok(serde_json::json!({ "text": input_target(state)? }))
 }
@@ -524,7 +585,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     // UI Automation initializes COM, so the backend is created before anything else touches it.
     let backend = platform::Backend::new()?;
-    let mut state = State { enigo: enigo?, display: capture()?.0, backend, tree: Vec::new(), tree_window: None, overlay: Default::default() };
+    let mut state = State { enigo: enigo?, display: capture()?.0, backend, first_id: 1, tree: Vec::new(), from_wait: false, tree_window: None, overlay: Default::default() };
     let mut stdout = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         let request: Request = serde_json::from_str(&line?)?;

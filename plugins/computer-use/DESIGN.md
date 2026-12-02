@@ -49,7 +49,8 @@ again.
 
 `computer.tree` reads the foreground window through UI Automation on Windows and the AX API on macOS.
 
-- Element IDs come from the latest `computer.tree` and stay valid across actions until the next one. The helper acts
+- Element IDs come from the latest `computer.tree` or successful conditional `computer.wait`. IDs increase within
+  the helper process so an obsolete ID cannot address a new control. The helper acts
   at the element's current center. An element that no longer exists returns an error asking for `computer.tree`.
 - `computer.tree({ window })` reads any window by title (matched like `computer.focus`). Actions on its elements bring
   that window to the front first, verified, so a click by ID cannot land in the covering window. The exception is
@@ -77,7 +78,7 @@ again.
 Example (trimmed):
 
 ```
-Accessibility tree. @(x,y wxh) bounds are in the 1430x804 screenshot space of the primary display (native 2560x1440, scale 0.5585). Element IDs stay valid until the next computer.tree call; after the UI changes substantially (navigation, a new dialog), call computer.tree again before using them.
+Accessibility tree. @(x,y wxh) bounds are in the 1430x804 screenshot space of the primary display (native 2560x1440, scale 0.5585). A new tree or successful target wait replaces these IDs.
 
 Foreground window:
 [1] Window "Example article — Mozilla Firefox"
@@ -116,7 +117,7 @@ echo '{"id":1,"action":"screenshot"}' | bin/computer-use-helper.exe
 Actions: `screenshot`, `tree` (`find?`, `window?`), `zoom` (`region`), `click` (`element?` or `x`, `y`; `button?`,
 `count?`, `invoke?`, default false), `move` (`element?` or `x`, `y`), `drag` (`start_element?` or `start_x`, `start_y`; `end_element?` or
 `end_x`, `end_y`), `scroll` (`element?` or `x`, `y`; `direction`, `amount`), `type` (`text`, `element?`, `window?`),
-`focus` (`title`), `key` (`keys`, `repeat?`, `window?`), `wait` (`seconds`), `hide` (hide the overlay; answers without
+`focus` (`title`), `key` (`keys`, `repeat?`, `window?`), `wait` (`seconds`), `wait_for` (`find`, `window?`, `timeout_ms`; answers with `element`), `hide` (hide the overlay; answers without
 an image), `read` (`element`, `offset?`; answers with `text`).
 
 Coordinates are in screenshot pixel space; the helper scales them to the primary monitor. Responses carry `image`

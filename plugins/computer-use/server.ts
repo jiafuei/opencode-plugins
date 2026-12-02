@@ -15,6 +15,8 @@ type Response =
       tree?: string;
       /** Read result or action receipt. */
       text?: string;
+      /** Unique target from a successful conditional wait. */
+      element?: number;
       screenshot: [number, number];
       native: [number, number];
       scale: number;
@@ -92,12 +94,13 @@ export default Plugin.define({
 
     async function send(request: Record<string, unknown>) {
       const response = await exchange(request);
+      if (response.element !== undefined) return { output: { element: response.element } };
       if (response.text !== undefined) return { output: response.text };
       const [width, height] = response.screenshot;
       const space = `native ${response.native[0]}x${response.native[1]}, scale ${response.scale.toFixed(4)}`;
       if (response.tree !== undefined)
         return {
-          output: `Accessibility tree. @(x,y wxh) bounds are in the ${width}x${height} screenshot space of the primary display (${space}). IDs refer to the latest tree; refresh it after navigation or a new dialog.\n\n${response.tree}`,
+          output: `Accessibility tree. @(x,y wxh) bounds are in the ${width}x${height} screenshot space of the primary display (${space}). A new tree or successful target wait replaces these IDs.\n\n${response.tree}`,
         };
       const contract = `Screenshot ${width}x${height} of the primary display (${space}). Coordinates are pixels in this ${width}x${height} image.`;
       const text =
@@ -149,7 +152,7 @@ export default Plugin.define({
     await ctx.tool.transform((tools) => {
       tools.namespace({
         name: "computer",
-        description: "Control the primary desktop. Await known actions in sequence in one execute call. Actions return the frontmost window and keyboard focus, without an image. Use screenshot or zoom for pixels, tree for control IDs, and read for text. After opening a menu, dialog or app, wait for it to appear before targeting its controls.",
+        description: "Control the primary desktop. Await known actions in sequence in one execute call. Action receipts report the frontmost window and keyboard focus; input sent does not mean the UI has settled. After a dialog opens, scrolling, or validation, wait for the next named target or inspect a fresh screenshot before clicking. Use zoom for detail, tree for control IDs, and read for text.",
       });
       const common = {
         options: { namespace: "computer", codemode: true },
@@ -213,7 +216,7 @@ export default Plugin.define({
           button: Schema.optional(Schema.Literals(["left", "right", "middle"])),
           count: Schema.optional(Schema.Literals([1, 2, 3])).annotate({ description: "1 = click, 2 = double, 3 = triple" }),
           invoke: Schema.optional(Schema.Boolean).annotate({
-            description: "Activate the element through the app's accessibility API instead of a mouse click (default false). Requires element, no coordinates, and a single left-click activation. Does not move the pointer or explicitly bring the window forward; the app may do so itself. Unsupported elements return an error; there is no mouse-click fallback.",
+            description: "Activate through accessibility without moving the pointer. The app may raise its window or move keyboard focus to the control; target the editor explicitly before typing. Requires an element ID and a single left-click. Unsupported controls return an error.",
           }),
         }),
         execute: (args, context) => call({ action: "click", ...args }, context),
@@ -287,9 +290,19 @@ export default Plugin.define({
       tools.add({
         name: "wait",
         ...common,
-        description: `Wait before the next action or observation. Use after actions that start animations or loading (Start menu, Spotlight, menus, dialogs, app launch) before clicking positions from the previous screenshot. ${COORDINATES}`,
-        input: input({ seconds: Schema.Finite.annotate({ description: "Seconds to wait, e.g. 1" }) }),
-        execute: ({ seconds }, context) => call({ action: "wait", seconds: Math.max(0, seconds) }, context),
+        description: "Wait for one enabled control with this exact accessible name (case-insensitive) and a visible, stationary center. Returns {element} for click/type and replaces the previous tree IDs. Throws on ambiguity or timeout. Alternatively, pass seconds for a fixed delay and a focus receipt.",
+        output: Schema.toStandardJSONSchemaV1(Schema.toStandardSchemaV1(Schema.Union([Schema.String, Schema.Struct({ element: Schema.Int })]))),
+        input: Schema.toStandardJSONSchemaV1(Schema.toStandardSchemaV1(Schema.Union([
+          Schema.Struct({ seconds: Schema.Finite }),
+          Schema.Struct({
+            find: Schema.NonEmptyString,
+            window: Schema.optional(Schema.String).annotate({ description: "Scope to a window by title; it need not exist yet. Omit for the foreground UI." }),
+            timeoutMs: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 60_000 }))).annotate({ description: "Timeout in milliseconds (default 3000, maximum 60000)." }),
+          }),
+        ]))),
+        execute: (args, context) => "find" in args
+          ? call({ action: "wait_for", find: args.find, window: args.window, timeout_ms: args.timeoutMs ?? 3000 }, context)
+          : call({ action: "wait", seconds: Math.max(0, args.seconds) }, context),
       });
     });
 

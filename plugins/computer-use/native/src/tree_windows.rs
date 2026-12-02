@@ -2,7 +2,7 @@ use crate::tree::Node;
 use std::error::Error;
 use uiautomation::core::UICacheRequest;
 use uiautomation::patterns::{UIInvokePattern, UITextPattern, UIValuePattern};
-use uiautomation::types::{ControlType, Handle, TreeScope, UIProperty};
+use uiautomation::types::{ControlType, Handle, Point, TreeScope, UIProperty};
 use uiautomation::{UIAutomation, UIElement};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE};
@@ -71,6 +71,23 @@ impl Backend {
     pub fn bounds(&self, element: &Element) -> Result<[f64; 4], Box<dyn Error>> {
         let rect = element.get_bounding_rectangle()?;
         Ok([rect.get_left() as f64, rect.get_top() as f64, rect.get_width() as f64, rect.get_height() as f64])
+    }
+
+    pub fn same(&self, a: &Element, b: &Element) -> bool {
+        self.automation.compare_elements(a, b).unwrap_or(false)
+    }
+
+    /// A label or icon inside a button can be the deepest hit.
+    pub fn hits(&self, target: &Element, x: i32, y: i32) -> Result<bool, Box<dyn Error>> {
+        let walker = self.automation.get_raw_view_walker()?;
+        let mut hit = self.automation.element_from_point(Point::new(x, y)).ok();
+        while let Some(element) = hit {
+            if self.same(&element, target) {
+                return Ok(true);
+            }
+            hit = walker.get_parent(&element).ok();
+        }
+        Ok(false)
     }
 
     /// Full text: the whole Text-pattern document (terminal and editor buffers, browser documents) when supported,

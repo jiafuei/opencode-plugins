@@ -26,11 +26,29 @@ pub struct Node {
     pub children: Vec<Node>,
 }
 
+impl Node {
+    pub fn named_targets<'a>(&'a self, name: &str, matches: &mut Vec<&'a Node>) {
+        if self.hidden || self.states.contains(&"disabled") {
+            return;
+        }
+        let named = self.rect[2] > 0.0 && self.rect[3] > 0.0 && self.name.to_lowercase() == name;
+        if named {
+            matches.push(self);
+        }
+        for child in &self.children {
+            if named && matches!(child.role.as_str(), "Text" | "StaticText") && child.name == self.name {
+                continue;
+            }
+            child.named_targets(name, matches);
+        }
+    }
+}
+
 /// Render the roots as indented `[id] role "name" value="…" @(x,y wxh) states` lines in screenshot space, with bounds
 /// only on elements without listed children. With `find`, only elements whose name or value contains it
 /// (case-insensitive) are listed, flat, each with its parent's name. `header` names the first root. Returns the text and
-/// the elements in ID order (ID = index + 1).
-pub fn render(roots: &[Node], header: &str, display: &Display, find: Option<&str>) -> (String, Vec<Element>) {
+/// the elements in ID order (ID = first_id + index).
+pub fn render(roots: &[Node], header: &str, display: &Display, find: Option<&str>, first_id: usize) -> (String, Vec<Element>) {
     let mut out = String::new();
     let mut elements = Vec::new();
     let find = find.map(str::to_lowercase);
@@ -40,7 +58,7 @@ pub fn render(roots: &[Node], header: &str, display: &Display, find: Option<&str
         } else {
             out.push_str("Focused popup outside that window (e.g. an open menu):\n");
         }
-        if !emit(root, 0, "", find.as_deref(), display, &mut out, &mut elements) {
+        if !emit(root, 0, "", find.as_deref(), display, first_id, &mut out, &mut elements) {
             let _ = writeln!(out, "(truncated at {MAX_ELEMENTS} elements)");
             break;
         }
@@ -69,7 +87,7 @@ fn empty_content(node: &Node) -> bool {
 }
 
 /// Returns false once the element cap is reached. `parent` is the name of the nearest rendered ancestor.
-fn emit(node: &Node, depth: usize, parent: &str, find: Option<&str>, display: &Display, out: &mut String, elements: &mut Vec<Element>) -> bool {
+fn emit(node: &Node, depth: usize, parent: &str, find: Option<&str>, display: &Display, first_id: usize, out: &mut String, elements: &mut Vec<Element>) -> bool {
     if node.hidden {
         return true;
     }
@@ -97,14 +115,15 @@ fn emit(node: &Node, depth: usize, parent: &str, find: Option<&str>, display: &D
         if elements.len() == MAX_ELEMENTS {
             return false;
         }
+        let id = first_id + elements.len();
         elements.push(node.element.clone());
         // Clipped leaf text is content, so point at computer.read; clipped container labels repeat their children.
         let (max, more) = if node.children.is_empty() {
-            (MAX_LEAF, format!("…(truncated; computer.read [{}])", elements.len()))
+            (MAX_LEAF, format!("…(truncated; computer.read [{id}])"))
         } else {
             (MAX_LABEL, "…".to_string())
         };
-        let _ = write!(out, "{}[{}] {}", "  ".repeat(depth), elements.len(), node.role);
+        let _ = write!(out, "{}[{id}] {}", "  ".repeat(depth), node.role);
         if !node.name.is_empty() {
             let _ = write!(out, " \"{}\"", clip(&node.name, max, &more));
         }
@@ -127,7 +146,7 @@ fn emit(node: &Node, depth: usize, parent: &str, find: Option<&str>, display: &D
     let listed = elements.len();
     let name = if flatten { parent } else { &node.name };
     // Scroll bar parts (arrows, track, thumb) are covered by computer.scroll.
-    let complete = role == "ScrollBar" || node.children.iter().all(|child| emit(child, child_depth, name, find, display, out, elements));
+    let complete = role == "ScrollBar" || node.children.iter().all(|child| emit(child, child_depth, name, find, display, first_id, out, elements));
     if let (Some(at), true) = (bounds_at, elements.len() == listed) {
         let factor = display.scale / display.input_per_pixel;
         let bounds = format!(
