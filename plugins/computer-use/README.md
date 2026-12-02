@@ -1,41 +1,48 @@
 # Computer use
 
-Lets OpenCode's model see and control your desktop. The model takes screenshots, then clicks, types, scrolls, and
-switches windows through ordinary tools; a small Rust helper (`native/`) captures the screen and drives the mouse and
-keyboard.
+Lets OpenCode's model see and control your desktop through the `tools.computer` Code Mode namespace. The Rust helper
+(`native/`) captures the screen and drives the mouse and keyboard.
 
 Supported setups: Windows with the OpenCode server in WSL2, and macOS with OpenCode running natively. Only the
 primary display is used.
 
 ## Tools
 
+Await actions in order in one `execute` call. Return the observation needed for the next decision:
+
+```js
+await tools.computer.key({ window: "Firefox", keys: "ctrl+l" })
+await tools.computer.type({ text: "example.com" })
+await tools.computer.key({ keys: "Return" })
+return await tools.computer.screenshot({})
+```
+
 | Tool | Input |
 |---|---|
-| `computer_screenshot` | — also lists the frontmost window, keyboard focus and the open windows |
-| `computer_zoom` | `x0`, `y0`, `x1`, `y1` — a region at full resolution, for reading small text |
-| `computer_tree` | `find?`, `window?` — accessibility tree of the foreground window, or of any window by title, as text with element IDs; `find` lists only matching elements |
-| `computer_read` | `element`, `offset?` — full text of one tree element, paged |
-| `computer_click` | `element` or `x`, `y`; `button?` (`left`/`right`/`middle`), `count?` (1–3), `invoke?` (default false) |
-| `computer_move` | `element` or `x`, `y` — hover |
-| `computer_drag` | `start_element` or `start_x`, `start_y`; `end_element` or `end_x`, `end_y` — left-button drag |
-| `computer_scroll` | `element` or `x`, `y`; `direction` (`up`/`down`/`left`/`right`), `amount` (wheel clicks) |
-| `computer_type` | `text`, `element?`, `window?` — Unicode, layout-independent; focuses `element` / raises `window` first |
-| `computer_focus` | `title` — bring a window to the front (exact title, else substring) |
-| `computer_key` | `keys` chord like `"ctrl+s"`, `"super"`, `"Return"` (case-insensitive, xdotool-style names), `repeat?`, `window?` |
-| `computer_wait` | `seconds` |
+| `computer.screenshot` | — also lists the frontmost window, keyboard focus and the open windows |
+| `computer.zoom` | `x0`, `y0`, `x1`, `y1` — a region at full resolution, for reading small text |
+| `computer.tree` | `find?`, `window?` — accessibility tree of the foreground window, or of any window by title, as text with element IDs; `find` lists only matching elements |
+| `computer.read` | `element`, `offset?` — full text of one tree element, paged |
+| `computer.click` | `element` or `x`, `y`; `button?` (`left`/`right`/`middle`), `count?` (1–3), `invoke?` (default false) |
+| `computer.move` | `element` or `x`, `y` — hover |
+| `computer.drag` | `start_element` or `start_x`, `start_y`; `end_element` or `end_x`, `end_y` — left-button drag |
+| `computer.scroll` | `element` or `x`, `y`; `direction` (`up`/`down`/`left`/`right`), `amount` (wheel clicks) |
+| `computer.type` | `text`, `element?`, `window?` — Unicode, layout-independent; focuses `element` / raises `window` first |
+| `computer.focus` | `title` — bring a window to the front (exact title, else substring) |
+| `computer.key` | `keys` chord like `"ctrl+s"`, `"super"`, `"Return"` (case-insensitive, xdotool-style names), `repeat?`, `window?` |
+| `computer.wait` | `seconds` |
 
-Actions return a fresh screenshot together with the frontmost window and the focused element, so input that went to
-the wrong app shows up right away. Coordinates are pixels in the latest screenshot; the plugin handles display
-scaling.
+Actions return a short text receipt with the frontmost window and keyboard focus. Only `screenshot` and `zoom`
+return images. If the app is still loading or animating, call `wait` before observing or acting on the new UI.
+Coordinates are pixels in the latest full screenshot; the plugin handles display scaling.
 
-To activate a control in a background window, read `computer_tree({ window: "App title" })`, then call
-`computer_click({ element: 42, invoke: true })` with its element ID. This uses Windows UI Automation's InvokePattern
+To activate a control in a background window, read `computer.tree({ window: "App title" })`, then call
+`computer.click({ element: 42, invoke: true })` with its element ID. This uses Windows UI Automation's InvokePattern
 or macOS AXPress without raising the window or moving the pointer. The app may still bring itself forward. Invocation
 only supports a single left-click activation by element ID, without coordinates; unsupported controls return an error,
-never a foreground mouse-click fallback. The returned screenshot still shows the foreground desktop; read the target
-window's tree again to inspect background changes.
+never a foreground mouse-click fallback. Read the target window's tree again to inspect background changes.
 
-Screenshots are the main way the model sees the screen. The accessibility tree (`computer_tree`) helps it target
+Screenshots are the main way the model sees the screen. The accessibility tree (`computer.tree`) helps it target
 small or crowded controls exactly and read text: it lists the controls of a window with IDs that the click, move,
 drag, scroll, and type tools accept. Some apps expose little or nothing there:
 

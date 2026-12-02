@@ -51,7 +51,7 @@ pub fn render(roots: &[Node], header: &str, display: &Display, find: Option<&str
     if roots.iter().any(empty_content) {
         out.push_str(
             "Note: some content areas are empty. Chrome, Edge and Electron apps build their accessibility tree on first \
-             access, so a later computer_tree may show more.\n",
+             access, so a later computer.tree may show more.\n",
         );
     }
     (out, elements)
@@ -98,9 +98,9 @@ fn emit(node: &Node, depth: usize, parent: &str, find: Option<&str>, display: &D
             return false;
         }
         elements.push(node.element.clone());
-        // Clipped leaf text is content, so point at computer_read; clipped container labels repeat their children.
+        // Clipped leaf text is content, so point at computer.read; clipped container labels repeat their children.
         let (max, more) = if node.children.is_empty() {
-            (MAX_LEAF, format!("…(truncated; computer_read [{}])", elements.len()))
+            (MAX_LEAF, format!("…(truncated; computer.read [{}])", elements.len()))
         } else {
             (MAX_LABEL, "…".to_string())
         };
@@ -126,7 +126,7 @@ fn emit(node: &Node, depth: usize, parent: &str, find: Option<&str>, display: &D
     }
     let listed = elements.len();
     let name = if flatten { parent } else { &node.name };
-    // Scroll bar parts (arrows, track, thumb) are covered by computer_scroll.
+    // Scroll bar parts (arrows, track, thumb) are covered by computer.scroll.
     let complete = role == "ScrollBar" || node.children.iter().all(|child| emit(child, child_depth, name, find, display, out, elements));
     if let (Some(at), true) = (bounds_at, elements.len() == listed) {
         let factor = display.scale / display.input_per_pixel;

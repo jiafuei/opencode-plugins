@@ -18,12 +18,11 @@ mod platform;
 // Screenshots are resized to fit every current vision model's limits; the model clicks in that space.
 const MAX_EDGE: f64 = 1568.0;
 const MAX_PIXELS: f64 = 1_150_000.0;
-const SETTLE: Duration = Duration::from_millis(300);
 /// After raising a window or focusing an element: activation and focus changes land asynchronously.
 const FOCUS_SETTLE: Duration = Duration::from_millis(100);
 const JPEG_QUALITY: u8 = 80;
 const DRAG_STEPS: i32 = 10;
-/// Characters per computer_read page.
+/// Characters per computer.read page.
 const READ_PAGE: usize = 50_000;
 
 #[derive(Deserialize)]
@@ -37,7 +36,7 @@ struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Action {
-    /// Also lists the open windows; screenshots after actions only report the frontmost window and keyboard focus.
+    /// Also lists the open windows, frontmost window and keyboard focus.
     Screenshot,
     /// `find` lists only elements whose name or value contains it. `window` reads that window instead of the
     /// foreground one, which is then raised before pointer actions on its elements (not accessibility invocation).
@@ -77,7 +76,7 @@ enum Action {
         direction: ScrollDirection,
         amount: i32,
     },
-    /// Types without a screenshot: the outcome is predictable and the next action shows it. `window` is raised and
+    /// Returns the character count and input target. `window` is raised and
     /// `element` focused first.
     Type {
         text: String,
@@ -181,7 +180,7 @@ fn to_input(display: &Display, [x, y]: [f64; 2]) -> (i32, i32) {
 }
 
 fn lookup(state: &State, id: usize) -> Result<&platform::Element, Box<dyn Error>> {
-    Ok(state.tree.get(id.wrapping_sub(1)).ok_or(format!("unknown element {id}; call computer_tree for current IDs"))?)
+    Ok(state.tree.get(id.wrapping_sub(1)).ok_or(format!("unknown element {id}; call computer.tree for current IDs"))?)
 }
 
 /// An element to act on. When its tree was read from a window by title, that window is raised first.
@@ -201,7 +200,7 @@ fn target(state: &mut State, element_id: Option<usize>, x: Option<f64>, y: Optio
             let [x, y, w, h] = state
                 .backend
                 .bounds(&element)
-                .map_err(|_| format!("element {id} is no longer available; call computer_tree for current IDs"))?;
+                .map_err(|_| format!("element {id} is no longer available; call computer.tree for current IDs"))?;
             return Ok(((x + w / 2.0).round() as i32, (y + h / 2.0).round() as i32));
         }
         (None, Some(x), Some(y)) => (x, y),
@@ -271,7 +270,7 @@ fn input_target(state: &State) -> Result<String, Box<dyn Error>> {
         Some((role, name)) => format!("Frontmost window: {window}. Keyboard focus: {role} \"{name}\"."),
         None => format!(
             "Frontmost window: {window}. WARNING: keyboard focus unknown: {} exposes no focused element, so keys and typed \
-             text may be dropped. Pass element to computer_type, or click the target field and check this line again.",
+             text may be dropped. Pass element to computer.type, or click the target field and check this line again.",
             if app.is_empty() { "the frontmost app" } else { &app }
         ),
     })
@@ -353,22 +352,20 @@ fn describe(action: &Action) -> String {
     format!("OpenCode is using your computer · {doing}")
 }
 
-/// Perform the action. Screenshot, tree, zoom, read, type and hide answer directly; everything else is followed by a
-/// fresh screenshot.
-fn act(state: &mut State, action: Action) -> Result<Option<serde_json::Value>, Box<dyn Error>> {
+fn act(state: &mut State, action: Action) -> Result<serde_json::Value, Box<dyn Error>> {
     state.overlay.set(&describe(&action))?;
     match action {
-        Action::Hide => return Ok(Some(serde_json::json!({}))),
+        Action::Hide => return Ok(serde_json::json!({})),
         Action::Screenshot => {
             let mut screenshot = observe(state)?;
             screenshot["context"] = format!("{}\n{}", input_target(state)?, tree::windows(&state.display)?).into();
-            return Ok(Some(screenshot));
+            return Ok(screenshot);
         }
         Action::Tree { find, window } => {
             let window = window.map(|title| find_window(&title)).transpose()?;
             let header = match &window {
                 Some(window) => format!(
-                    "Window \"{}\" ({}); pointer actions on its elements bring it to the front first; computer_click with invoke=true does not",
+                    "Window \"{}\" ({}); pointer actions on its elements bring it to the front first; computer.click with invoke=true does not",
                     window.title()?,
                     window.app_name().unwrap_or_default()
                 ),
@@ -377,14 +374,14 @@ fn act(state: &mut State, action: Action) -> Result<Option<serde_json::Value>, B
             let (text, elements) = tree::render(&state.backend.snapshot(window.as_ref())?, &header, &state.display, find.as_deref());
             state.tree = elements;
             state.tree_window = window;
-            return Ok(Some(serde_json::json!({ "tree": text })));
+            return Ok(serde_json::json!({ "tree": text }));
         }
-        Action::Zoom { region } => return zoom(&state.display, region).map(Some),
+        Action::Zoom { region } => return zoom(&state.display, region),
         Action::Read { element, offset } => {
             let text = state
                 .backend
                 .text(lookup(state, element)?)
-                .map_err(|_| format!("element {element} is no longer available; call computer_tree for current IDs"))?;
+                .map_err(|_| format!("element {element} is no longer available; call computer.tree for current IDs"))?;
             // Terminal buffers pad every line and end in blank lines.
             let text = text.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
             let text = text.trim_end();
@@ -394,10 +391,10 @@ fn act(state: &mut State, action: Action) -> Result<Option<serde_json::Value>, B
             let end = (start + READ_PAGE).min(total);
             let mut page: String = text.chars().skip(start).take(end - start).collect();
             if start > 0 || end < total {
-                let more = if end < total { format!("; call computer_read with offset={end} for more") } else { String::new() };
+                let more = if end < total { format!("; call computer.read with offset={end} for more") } else { String::new() };
                 page.push_str(&format!("\n[showing chars {start}–{end} of {total}{more}]"));
             }
-            return Ok(Some(serde_json::json!({ "text": page })));
+            return Ok(serde_json::json!({ "text": page }));
         }
         Action::Move { element, x, y } => {
             let (x, y) = target(state, element, x, y)?;
@@ -460,7 +457,7 @@ fn act(state: &mut State, action: Action) -> Result<Option<serde_json::Value>, B
             state.enigo.text(&text)?;
             // Name where the text went, so typing into the wrong place shows up without a screenshot.
             let typed = format!("Typed {} characters. {}", text.chars().count(), input_target(state)?);
-            return Ok(Some(serde_json::json!({ "text": typed })));
+            return Ok(serde_json::json!({ "text": typed }));
         }
         Action::Focus { title } => {
             raise(state, &find_window(&title)?)?;
@@ -484,8 +481,7 @@ fn act(state: &mut State, action: Action) -> Result<Option<serde_json::Value>, B
         }
         Action::Wait { seconds } => thread::sleep(Duration::from_secs_f64(seconds)),
     }
-    thread::sleep(SETTLE);
-    Ok(None)
+    Ok(serde_json::json!({ "text": input_target(state)? }))
 }
 
 /// Refresh the display mapping and take a screenshot.
@@ -532,14 +528,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut stdout = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         let request: Request = serde_json::from_str(&line?)?;
-        let result = act(&mut state, request.action).and_then(|answer| match answer {
-            Some(answer) => Ok(answer),
-            None => observe(&mut state).and_then(|mut screenshot| {
-                screenshot["context"] = input_target(&state)?.into();
-                Ok(screenshot)
-            }),
-        });
-        let response = match result {
+        let response = match act(&mut state, request.action) {
             Ok(mut response) => {
                 let display = &state.display;
                 response["id"] = request.id.into();

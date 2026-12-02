@@ -5,15 +5,15 @@ type Response =
   | {
       id: number;
       ok: true;
-      /** Screenshots, actions and zoom. */
+      /** Screenshot and zoom. */
       image?: string;
       width?: number;
       height?: number;
-      /** Frontmost window and keyboard focus after actions; computer_screenshot adds the open windows. */
+      /** Window list and focus on a full screenshot. */
       context?: string;
-      /** computer_tree. */
+      /** computer.tree. */
       tree?: string;
-      /** computer_read and computer_type. */
+      /** Read result or action receipt. */
       text?: string;
       screenshot: [number, number];
       native: [number, number];
@@ -27,16 +27,14 @@ const HELPER =
   `${import.meta.dir}/bin/computer-use-helper${process.platform === "darwin" ? "" : ".exe"}`;
 
 const COORDINATES =
-  "Coordinates are pixels in the most recent computer_screenshot image of the primary display, not native display pixels.";
+  "Coordinates are pixels in the most recent full screenshot of the primary display, not native display pixels.";
 // macOS keeps the overlay out of screenshots; Windows can't for a per-pixel transparent window.
 const OVERLAY =
   process.platform === "darwin"
     ? ""
     : " The orange glow along the screen edges and the dark banner at the top center are OpenCode's own overlay, not part of any app; clicks pass through them to what is underneath.";
-const RESULT =
-  "Returns a screenshot taken 300ms after the action, with the frontmost window and the element that has keyboard focus. If the UI was still animating (Start menu, Spotlight, menus or dialogs opening), call computer_wait before clicking positions taken from it.";
 const WINDOW =
-  "Window title or part of it, matched like computer_focus: bring it to the front first (verified) so the input cannot land in another app";
+  "Window title or part of it, matched like computer.focus: bring it to the front first (verified) so the input cannot land in another app";
 
 // Separate x/y instead of an [x, y] tuple: tuple-form array schemas are rejected by some providers.
 // Not Int: the helper rounds. Required numbers use Finite because Number's JSON Schema is a union that drops
@@ -44,11 +42,11 @@ const WINDOW =
 // x/y are optional because an element ID can replace them.
 const coordinate = (name: string) =>
   Schema.optional(Schema.Number).annotate({
-    description: `${name} in pixels of the most recent computer_screenshot image, not native display pixels; omit when passing an element ID`,
+    description: `${name} in pixels of the most recent computer.screenshot image, not native display pixels; omit when passing an element ID`,
   });
 const id = (description: string) =>
   Schema.optional(Schema.Number).annotate({
-    description: `Element ID from the latest computer_tree ${description}, instead of coordinates. If that tree was read with window, the window comes to the front first.`,
+    description: `Element ID from the latest computer.tree ${description}, instead of coordinates. If that tree was read with window, the window comes to the front first.`,
   });
 
 const input = <Fields extends Record<string, Schema.Top & { readonly DecodingServices: never }>>(fields: Fields) =>
@@ -94,14 +92,14 @@ export default Plugin.define({
 
     async function send(request: Record<string, unknown>) {
       const response = await exchange(request);
-      if (response.text !== undefined) return { content: response.text };
+      if (response.text !== undefined) return { output: response.text };
       const [width, height] = response.screenshot;
       const space = `native ${response.native[0]}x${response.native[1]}, scale ${response.scale.toFixed(4)}`;
       if (response.tree !== undefined)
         return {
-          content: `Accessibility tree. @(x,y wxh) bounds are in the ${width}x${height} screenshot space of the primary display (${space}). Element IDs stay valid until the next computer_tree call; after the UI changes substantially (navigation, a new dialog), call computer_tree again before using them.\n\n${response.tree}`,
+          output: `Accessibility tree. @(x,y wxh) bounds are in the ${width}x${height} screenshot space of the primary display (${space}). IDs refer to the latest tree; refresh it after navigation or a new dialog.\n\n${response.tree}`,
         };
-      const contract = `Screenshot ${width}x${height} of the primary display (${space}). All computer_* coordinates are pixels in this ${width}x${height} image.`;
+      const contract = `Screenshot ${width}x${height} of the primary display (${space}). Coordinates are pixels in this ${width}x${height} image.`;
       const text =
         request.action === "zoom"
           ? `Zoom of screenshot region ${JSON.stringify(request.region)}, shown at ${response.width}x${response.height}. Coordinates stay in full-screenshot space: ${contract}`
@@ -109,10 +107,8 @@ export default Plugin.define({
             ? contract
             : `${contract}\n\n${response.context}`;
       return {
-        content: [
-          { type: "text" as const, text },
-          { type: "file" as const, uri: `data:image/jpeg;base64,${response.image}`, mime: "image/jpeg" },
-        ],
+        output: text,
+        content: [{ type: "file" as const, uri: `data:image/jpeg;base64,${response.image}`, mime: "image/jpeg" }],
       };
     }
 
@@ -151,16 +147,25 @@ export default Plugin.define({
     });
 
     await ctx.tool.transform((tools) => {
+      tools.namespace({
+        name: "computer",
+        description: "Control the primary desktop. Await known actions in sequence in one execute call. Actions return the frontmost window and keyboard focus, without an image. Use screenshot or zoom for pixels, tree for control IDs, and read for text. After opening a menu, dialog or app, wait for it to appear before targeting its controls.",
+      });
+      const common = {
+        options: { namespace: "computer", codemode: true },
+        output: Schema.toStandardJSONSchemaV1(Schema.toStandardSchemaV1(Schema.String)),
+      } as const;
       tools.add({
-        name: "computer_screenshot",
-        options: { codemode: false },
-        description: `Capture the primary display, with the frontmost window, the element that has keyboard focus, and the open windows front to back (exact titles for computer_focus, including minimized and covered ones). Screenshots returned after actions omit that list.${OVERLAY} ${COORDINATES}`,
+        name: "screenshot",
+        ...common,
+        options: { ...common.options, pinned: true },
+        description: `Capture the primary display, with the frontmost window, the element that has keyboard focus, and the open windows front to back (exact titles for computer.focus, including minimized and covered ones).${OVERLAY} ${COORDINATES}`,
         input: { type: "object", additionalProperties: true },
         execute: (_, context) => call({ action: "screenshot" }, context),
       });
       tools.add({
-        name: "computer_zoom",
-        options: { codemode: false },
+        name: "zoom",
+        ...common,
         description: `Show a region of the screen at higher detail, e.g. to read small text. The region and all later coordinates stay in full-screenshot space; zooming does not change what coordinates mean. ${COORDINATES}`,
         input: input({
           x0: Schema.Finite.annotate({ description: "left in screenshot pixels" }),
@@ -171,36 +176,36 @@ export default Plugin.define({
         execute: ({ x0, y0, x1, y1 }, context) => call({ action: "zoom", region: [x0, y0, x1, y1] }, context),
       });
       tools.add({
-        name: "computer_tree",
-        options: { codemode: true },
+        name: "tree",
+        ...common,
         description:
-          'Read the accessibility tree of the foreground window, or of any window by title (also one in the background), as text: one element per line as [id] role "name" value="…" @(x,y wxh) states, indented by nesting; bounds are in screenshot pixels and only on elements without listed children. For the foreground window, an open menu or popup outside it follows. Use it to target small or crowded controls exactly by element ID with computer_click, computer_move, computer_scroll and computer_drag, or to read text with computer_read. Apps that draw their own UI (games, canvas apps) expose little or nothing; use the screenshot there.',
+          'Read the accessibility tree of the foreground window, or of any window by title (also one in the background), as text: one element per line as [id] role "name" value="…" @(x,y wxh) states, indented by nesting; bounds are in screenshot pixels and only on elements without listed children. For the foreground window, an open menu or popup outside it follows. Use it to target small or crowded controls exactly by element ID with computer.click, computer.move, computer.scroll and computer.drag, or to read text with computer.read. Apps that draw their own UI (games, canvas apps) expose little or nothing; use the screenshot there.',
         input: input({
           find: Schema.optional(Schema.String).annotate({
             description: "Text you can see on screen, such as a button label, a link, or a field name. Lists only elements whose name or value contains it (case-insensitive), each with its parent's name. Prefer this over the full tree when you know what to target.",
           }),
           window: Schema.optional(Schema.String).annotate({
-            description: "Window title or part of it, matched like computer_focus; omit for the foreground window. Pointer actions on elements from this tree bring the window to the front first; computer_click with invoke=true activates supported controls without explicitly raising it.",
+            description: "Window title or part of it, matched like computer.focus; omit for the foreground window. Pointer actions on elements from this tree bring the window to the front first; computer.click with invoke=true activates supported controls without explicitly raising it.",
           }),
         }),
         execute: (args, context) => call({ action: "tree", ...args }, context),
       });
       tools.add({
-        name: "computer_read",
-        options: { codemode: true },
+        name: "read",
+        ...common,
         description:
-          'Read the full text of one element from the latest computer_tree: the whole page text of a browser Document, the buffer of a terminal or editor (elements with the "text" state), or the complete text of an item cut off with "…(truncated; computer_read [id])". Long text is paged: the result ends with the offset to pass for the next page. Does not act, and keeps the tree\'s IDs valid.',
+          'Read the full text of one element from the latest computer.tree: the whole page text of a browser Document, the buffer of a terminal or editor (elements with the "text" state), or the complete text of an item cut off with "…(truncated; computer.read [id])". Long text is paged: the result ends with the offset to pass for the next page. Does not act, and keeps the tree\'s IDs valid.',
         input: input({
-          element: Schema.Finite.annotate({ description: "Element ID from the latest computer_tree" }),
+          element: Schema.Finite.annotate({ description: "Element ID from the latest computer.tree" }),
           offset: Schema.optional(Schema.Number).annotate({ description: "Character offset to start from, as given at the end of the previous page. Defaults to 0." }),
         }),
         execute: ({ element, offset }, context) =>
           call({ action: "read", element: Math.round(element), offset: offset === undefined ? undefined : Math.max(0, Math.round(offset)) }, context),
       });
       tools.add({
-        name: "computer_click",
-        options: { codemode: false },
-        description: `Move the pointer to an element or a coordinate and click, or activate an element through accessibility with invoke. ${RESULT}`,
+        name: "click",
+        ...common,
+        description: `Move the pointer to an element or a coordinate and click, or activate an element through accessibility with invoke.`,
         input: input({
           element: id("to click at its center"),
           x: coordinate("x"),
@@ -214,16 +219,16 @@ export default Plugin.define({
         execute: (args, context) => call({ action: "click", ...args }, context),
       });
       tools.add({
-        name: "computer_move",
-        options: { codemode: false },
-        description: `Move the pointer to an element or a coordinate without clicking, e.g. to hover and open tooltips or hover menus. ${RESULT}`,
+        name: "move",
+        ...common,
+        description: `Move the pointer to an element or a coordinate without clicking, e.g. to hover and open tooltips or hover menus.`,
         input: input({ element: id("to hover at its center"), x: coordinate("x"), y: coordinate("y") }),
         execute: (args, context) => call({ action: "move", ...args }, context),
       });
       tools.add({
-        name: "computer_drag",
-        options: { codemode: false },
-        description: `Press the left button at the start point, drag to the end point, and release. Use for moving or resizing windows, selecting text, drag and drop. Each end is an element ID or a coordinate. ${RESULT}`,
+        name: "drag",
+        ...common,
+        description: `Press the left button at the start point, drag to the end point, and release. Use for moving or resizing windows, selecting text, drag and drop. Each end is an element ID or a coordinate.`,
         input: input({
           start_element: id("to start the drag at"),
           start_x: coordinate("start x"),
@@ -235,9 +240,9 @@ export default Plugin.define({
         execute: (args, context) => call({ action: "drag", ...args }, context),
       });
       tools.add({
-        name: "computer_scroll",
-        options: { codemode: false },
-        description: `Scroll the mouse wheel over an element or a point. ${RESULT}`,
+        name: "scroll",
+        ...common,
+        description: `Scroll the mouse wheel over an element or a point.`,
         input: input({
           element: id("to scroll over"),
           x: coordinate("x"),
@@ -248,27 +253,27 @@ export default Plugin.define({
         execute: (args, context) => call({ action: "scroll", ...args, amount: Math.round(args.amount) }, context),
       });
       tools.add({
-        name: "computer_type",
-        options: { codemode: false },
-        description: `Type text at the keyboard focus. Without element or window, the text goes to whatever app is frontmost. Use computer_key for Enter, Tab, and shortcuts. Returns no screenshot, only the frontmost window and the element that had keyboard focus; the next action's result shows the outcome, or call computer_screenshot to check.`,
+        name: "type",
+        ...common,
+        description: `Type text at the keyboard focus. Without element or window, the text goes to whatever app is frontmost. Use computer.key for Enter, Tab, and shortcuts. Returns no screenshot, only the frontmost window and the element that had keyboard focus; call screenshot to check the visual outcome.`,
         input: input({
           text: Schema.String.annotate({ description: "Any Unicode text; works regardless of keyboard layout" }),
-          element: Schema.optional(Schema.Number).annotate({ description: "Element ID from the latest computer_tree of the field to focus before typing" }),
+          element: Schema.optional(Schema.Number).annotate({ description: "Element ID from the latest computer.tree of the field to focus before typing" }),
           window: Schema.optional(Schema.String).annotate({ description: WINDOW }),
         }),
         execute: (args, context) => call({ action: "type", ...args }, context),
       });
       tools.add({
-        name: "computer_focus",
-        options: { codemode: false },
-        description: `Bring a top-level window to the front (restoring it if minimized), by title: case-insensitive, an exact title first, else the first window whose title contains the text. If nothing matches, the error lists the open windows' titles; computer_screenshot lists them too. Errors when the OS keeps another app in front. ${RESULT}`,
+        name: "focus",
+        ...common,
+        description: `Bring a top-level window to the front (restoring it if minimized), by title: case-insensitive, an exact title first, else the first window whose title contains the text. If nothing matches, the error lists the open windows' titles; computer.screenshot lists them too. Errors when the OS keeps another app in front.`,
         input: input({ title: Schema.String.annotate({ description: "Window title or part of it" }) }),
         execute: ({ title }, context) => call({ action: "focus", title }, context),
       });
       tools.add({
-        name: "computer_key",
-        options: { codemode: false },
-        description: `Press a key or key chord. Keys go to the frontmost app unless window is given. ${RESULT}`,
+        name: "key",
+        ...common,
+        description: `Press a key or key chord. Keys go to the frontmost app unless window is given.`,
         input: input({
           keys: Schema.String.annotate({
             description: `Keys joined with "+", modifiers first, e.g. "Return", "Escape", "Tab", "super" (Windows key), "ctrl+s", "alt+Tab", "Down"; on macOS use cmd for shortcuts, e.g. "cmd+space" (Spotlight), "cmd+c", "cmd+tab". Names are case-insensitive: ctrl, alt/option, shift, super/win/cmd (Windows key on Windows, Command on macOS), Return/Enter, Escape/Esc, Tab, BackSpace, Delete, Home, End, Page_Up, Page_Down, Up, Down, Left, Right, Space, ${process.platform === "darwin" ? "" : "Insert, "}F1-F12, or a single character.`,
@@ -280,9 +285,9 @@ export default Plugin.define({
           call({ action: "key", ...args, repeat: Math.max(1, Math.round(repeat ?? 1)) }, context),
       });
       tools.add({
-        name: "computer_wait",
-        options: { codemode: false },
-        description: `Wait, then take a screenshot. Use after actions that start animations or loading (Start menu, Spotlight, menus, dialogs, app launch) before clicking positions from the previous screenshot. ${COORDINATES}`,
+        name: "wait",
+        ...common,
+        description: `Wait before the next action or observation. Use after actions that start animations or loading (Start menu, Spotlight, menus, dialogs, app launch) before clicking positions from the previous screenshot. ${COORDINATES}`,
         input: input({ seconds: Schema.Finite.annotate({ description: "Seconds to wait, e.g. 1" }) }),
         execute: ({ seconds }, context) => call({ action: "wait", seconds: Math.max(0, seconds) }, context),
       });
